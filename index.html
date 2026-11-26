@@ -117,7 +117,7 @@ pre{margin:0;font-size:11px;color:var(--mu);white-space:pre-wrap;max-height:260p
 <div class="sls" id="sliders"></div>
 </div>
 <div class="pane" id="p_trd"><div class="tw"><table><thead><tr><th>Closed</th><th>Mode</th><th>Side</th><th>In → Out</th><th>Why</th><th style="text-align:right">Profit</th></tr></thead><tbody id="ledger"></tbody></table></div><div class="mu" id="noT" style="padding:10px 2px">No trades yet.</div></div>
-<div class="pane" id="p_log"><pre id="log"></pre></div>
+<div class="pane" id="p_log"><div style="margin-bottom:8px"><button class="btn" id="dlData">Download data (zip)</button> <span class="mu" style="font-size:12px">Recorded ticks, trade events and saved state, for backtesting.</span></div><pre id="log"></pre></div>
 </div></div></div>
 
 <div class="modal" id="liveModal"><div class="sheet red"><h2>🔴 Go live with real money?</h2>
@@ -152,6 +152,7 @@ async function api(path,body){
  if(r.status===401){openSet();throw new Error("Enter your admin token to connect.")}
  if(!r.ok)throw new Error((d&&(d.detail||d.message))||"Request failed ("+r.status+")");return d}
 const post=(p,b)=>api(p,b===undefined?{}:b);
+setTimeout(()=>{const d=$("dlData");if(d)d.onclick=async()=>{try{const r=await fetch(API+"/export",{headers:{"X-Admin-Token":TOKEN}});if(!r.ok)throw new Error("Export failed ("+r.status+")");const u=URL.createObjectURL(await r.blob()),a=document.createElement("a");a.href=u;a.download="winston-data.zip";a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);toast("Downloaded winston-data.zip")}catch(e){toast(e.message,true)}}},0);
 function party(win){const em=win?["🌴","💎","🏎️","💰","✨"]:["💸"];
  for(let i=0;i<(win?30:6);i++){const e=document.createElement("span");e.className="conf";e.textContent=em[i%em.length];e.style.left=Math.random()*100+"vw";e.style.animationDelay=Math.random()*.6+"s";document.body.appendChild(e);setTimeout(()=>e.remove(),3200)}}
 

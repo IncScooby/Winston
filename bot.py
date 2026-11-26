@@ -20,6 +20,8 @@ Environment variables
 
 import asyncio
 import hmac
+import io
+import zipfile
 import json
 import math
 import os
@@ -37,7 +39,7 @@ import requests
 import websockets
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 import strategy as strat
@@ -1473,6 +1475,19 @@ def build_state(since: Optional[int] = None) -> Dict[str, Any]:
 @app.get("/")
 async def index():
     return FileResponse(BASE_DIR / "index.html")
+
+
+@app.get("/export")
+async def export_data(x_admin_token: str = Header(default="")):
+    """One zip with the recorded ticks, trade events and saved state, for backtesting and review."""
+    require_auth(x_admin_token)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in (TICK_FILE, EVENT_FILE, STATE_FILE):
+            if p.exists():
+                z.write(p, p.name)
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": "attachment; filename=winston-data.zip"})
 
 
 @app.get("/health")
