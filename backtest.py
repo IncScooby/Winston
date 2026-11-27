@@ -50,6 +50,10 @@ V7 = {
 OFF = {"min_win_prob": 0.0, "max_chop_crosses": 99}
 PRESETS = {
     "v7 default": V7,
+    "v9 default": {**V7, "min_confidence": 55.0, "min_btc_move": 0.006, "entry_min_sec": 5, "entry_max_sec": 75,
+                   "max_entry_price": 0.72, "min_entry_price": 0.40, "confirm_sec": 1.5, "min_edge": 0.03,
+                   "align_min_odds": 0.50, "max_spread": 0.04, "min_win_prob": 0.64, "max_chop_crosses": 2,
+                   "max_trades_per_window": 2, "take_profit": 0.06, "stop_loss": 0.12, "trail_pct": 0.04},
     "v6 patient": {**V7, **OFF, "min_btc_move": .02, "min_confidence": 62, "entry_min_sec": 20, "entry_max_sec": 90,
                    "max_entry_price": .70, "min_entry_price": .40, "confirm_sec": 3, "min_edge": .03,
                    "align_min_odds": .55, "max_spread": .03, "take_profit": .06, "stop_loss": .10, "trail_pct": .04},

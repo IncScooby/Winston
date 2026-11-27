@@ -1,8 +1,18 @@
 """
-strategy.py -- Winston's decision logic as PURE functions (no I/O, no globals, no clock).
+strategy.py -- Winston's decision logic as PURE functions (no I/O, no globals, no clock).   [v8]
 
 The live bot (bot.py) and the backtester (backtest.py) both call exactly this code, so what you backtest is what
 trades. Everything the decision needs is passed in through `cfg` (settings) and `c` (the context snapshot).
+
+v8 changes
+  * New gate `room`: the take-profit target must fit under max_tp_price (default 97%), so the bot can't buy at 95%
+    and then wait for a 99% cash-out that never comes.
+  * Take profit is clamped to max_tp_price and only counts when the bid is above the entry price.
+  * exit_confirm_sec: optional "the take-profit has to stay hit for N seconds" (default 0 = off).
+  * manual_hands_off: positions YOU open by hand are never auto-sold by Winston (you use Cash out).
+  * allow_reentry_after_loss / allow_flip: optional rules for trading again in a round after a loss.
+  * book_problem(): says WHY a quote pair was rejected (used for the odds diagnostics).
+  * New keys are read with defaults, so old config dicts (and backtest.py) keep working unchanged.
 
 Entry context `c` (dict)
   elapsed       seconds since the window opened
@@ -28,6 +38,15 @@ import statistics
 from typing import Any, Dict, List, Optional, Tuple
 
 WINDOW = 300
+
+# Fallbacks for settings added in v8. Missing keys behave like the v7 bot did (re-buying the losing side stays
+# blocked, flipping to the other side is allowed), so older configs and backtest.py are unaffected.
+V8_FALLBACK = {"allow_reentry_after_loss": False, "allow_flip": True, "max_tp_price": 0.97,
+               "exit_confirm_sec": 0.0, "manual_hands_off": True}
+
+
+def opt(cfg: Dict[str, Any], key: str):
+    return cfg.get(key, V8_FALLBACK[key])
 
 
 # ------------------------------------------------------------------ maths ----
@@ -55,19 +74,27 @@ def fill_px(q: Dict[str, Any], side: str, kind: str) -> float:
     return float(v if v else q[k])
 
 
-def valid_book(ub, ua, db, da, tol: float) -> bool:
-    """Structural check of a two-sided Polymarket quote pair. A binary market obeys:
+def book_problem(ub, ua, db, da, tol: float) -> Optional[str]:
+    """Why a two-sided Polymarket quote pair is not usable, or None when it is fine. A binary market obeys:
          0 < bid <= ask < 1 on each side,
          mid_up + mid_down ~ 1,
          ask_up ~ 1 - bid_down and ask_down ~ 1 - bid_up  (buying UP == selling DOWN).
-    Anything that breaks these is stale or from a different market, and is rejected (never traded on)."""
+    Anything that breaks these is stale or from a different market, and is never traded on."""
     if None in (ub, ua, db, da):
-        return False
+        return "one side of the book is missing"
     if not (0 < ub <= ua < 1 and 0 < db <= da < 1):
-        return False
-    if abs((ub + ua) / 2 + (db + da) / 2 - 1) > tol:
-        return False
-    return abs(ua - (1 - db)) <= tol and abs(da - (1 - ub)) <= tol
+        return f"book empty/crossed/out of range (up bid {ub} ask {ua}, down bid {db} ask {da})"
+    s = (ub + ua) / 2 + (db + da) / 2
+    if abs(s - 1) > tol:
+        return f"Up+Down mids sum to {s:.3f}, not ~1 (tolerance {tol})"
+    if abs(ua - (1 - db)) > tol or abs(da - (1 - ub)) > tol:
+        return (f"complement check failed: ask_up {ua} vs 1-bid_down {1 - db:.3f}, "
+                f"ask_down {da} vs 1-bid_up {1 - ub:.3f} (tolerance {tol})")
+    return None
+
+
+def valid_book(ub, ua, db, da, tol: float) -> bool:
+    return book_problem(ub, ua, db, da, tol) is None
 
 
 def sigma_rem_pct(prices: List[float], left: float, lookback: int, est_vol_pct: float) -> float:
@@ -116,7 +143,7 @@ def evaluate_entry(cfg: Dict[str, Any], c: Dict[str, Any]):
     def gate(key: str, label: str, ok: bool, note: str = "") -> None:
         G.append({"key": key, "label": label, "ok": bool(ok), "note": note})
 
-    n, losses = c["n_trades"], c["n_losses"]
+    n, losses, lost = c["n_trades"], c["n_losses"], c["side_blocked"]
     cd = cfg["after_loss_cooldown_sec"] if c["last_exit_loss"] else cfg["reentry_cooldown_sec"]
     block = ("paused" if c["paused"] else "a position is already open" if c["position"] else
              "joined late, target unreliable" if c["partial"] else
@@ -125,8 +152,12 @@ def evaluate_entry(cfg: Dict[str, Any], c: Dict[str, Any]):
              if n >= cfg["max_trades_per_window"] else
              f"{losses} losses this round" if losses >= cfg["max_window_losses"] else
              "cooling down after the last exit" if n and c["since_exit"] < cd else
-             "recent order error, pausing briefly" if c["entry_blocked"] else
-             f"{side} already lost this round" if side in c["side_blocked"] else "")
+             "recent order error, pausing briefly" if c["entry_blocked"] else "")
+    if not block and losses > 0 and side is not None:  # optional re-entry / flip rules after a loss
+        if side in lost and not opt(cfg, "allow_reentry_after_loss"):
+            block = f"already lost on {side} this round; buying it again is off (setting: re-enter after a loss)"
+        elif lost and side not in lost and not opt(cfg, "allow_flip"):
+            block = f"already lost this round; flipping to {side} is off (setting: flip after a loss)"
     gate("allowed", "Free to trade", not block, block)
     gate("window", f"Entry window {cfg['entry_min_sec']}-{cfg['entry_max_sec']}s (now {elapsed:.0f}s)",
          cfg["entry_min_sec"] <= elapsed <= cfg["entry_max_sec"])
@@ -156,6 +187,10 @@ def evaluate_entry(cfg: Dict[str, Any], c: Dict[str, Any]):
          mid >= cfg["align_min_odds"])
     gate("price", f"Entry price {round(ask * 100)}% inside {round(cfg['min_entry_price'] * 100)}-"
                   f"{round(cfg['max_entry_price'] * 100)}%", cfg["min_entry_price"] <= ask <= cfg["max_entry_price"])
+    cap = opt(cfg, "max_tp_price")
+    need = ask + cfg["take_profit"]
+    gate("room", f"Room to profit: {round(ask * 100)}% + {round(cfg['take_profit'] * 100)} pts = {round(need * 100)}% "
+                 f"(sell target can't pass {round(cap * 100)}%)", need <= cap + 1e-9)
     gate("spread", "Spread " + ("n/a" if spread is None else f"{spread * 100:.0f} pts") + f" (max {cfg['max_spread'] * 100:.0f})",
          spread is None or spread <= cfg["max_spread"])
     drop = c["odds_drop"].get(side, 0.0)
@@ -184,29 +219,38 @@ def evaluate_entry(cfg: Dict[str, Any], c: Dict[str, Any]):
 # ------------------------------------------------------------------- exit ----
 def exit_reason(cfg: Dict[str, Any], pos: Dict[str, Any], q: Dict[str, Any], elapsed: float, move: float,
                 now: float, same_class: bool = True) -> Tuple[Optional[str], str]:
-    """Exit rules in priority order. Mutates pos['peak'] / pos['inval_since']. Returns (reason|None, state label).
+    """Exit rules in priority order. Mutates pos['peak'] / pos['inval_since'] / pos['tp_since'].
+    Returns (reason|None, state label).
+      0. manual hands-off  positions you opened by hand are never auto-sold (Cash out, or they settle)
       1. gap invalidated   BTC on the wrong side of the target by > inval_buffer_pct for inval_hold_sec
       2. emergency stop    contract mid fell stop_loss below entry (after min_hold_sec)
-      3. take profit       (scalp_mode) bid >= entry + take_profit
+      3. take profit       bid >= min(entry + take_profit, max_tp_price), above entry, held exit_confirm_sec
       4. profit locked     (trailing mode) after the peak armed, price dropped trail_pct or the gap flipped
       5. time exit         at force_exit_sec, unless riding a near-certain winner to settlement"""
     side = pos["side"]
     mid, bid = q[side.lower()], fill_px(q, side, "sell")
     held = now - pos["opened_at"]
     pos["peak"] = max(pos.get("peak", pos["entry"]), mid)
+    if pos.get("manual") and opt(cfg, "manual_hands_off"):
+        return None, "manual position, hands-off"
     edge = move if side == "UP" else -move
+    cap = opt(cfg, "max_tp_price")
+    tp_target = min(pos["entry"] + cfg["take_profit"], cap)
     if edge < -cfg["inval_buffer_pct"]:
         pos["inval_since"] = pos.get("inval_since") or now
     else:
         pos["inval_since"] = None
     riding = mid >= cfg["hold_to_settle_price"] and edge > 0
     armed = pos["peak"] >= pos["entry"] + cfg["take_profit"] and not cfg["scalp_mode"]
+    tp_hit = same_class and bid > pos["entry"] and bid >= tp_target - 1e-9 and (cfg["scalp_mode"] or bid >= cap)
+    pos["tp_since"] = (pos.get("tp_since") or now) if tp_hit else None
+    tp_ready = tp_hit and now - pos["tp_since"] >= opt(cfg, "exit_confirm_sec")
     reason = None
     if pos["inval_since"] and now - pos["inval_since"] >= cfg["inval_hold_sec"]:
         reason = "gap invalidated"
     elif same_class and held >= cfg["min_hold_sec"] and pos["entry"] - mid >= cfg["stop_loss"]:
         reason = "emergency stop"
-    elif same_class and cfg["scalp_mode"] and bid >= pos["entry"] + cfg["take_profit"]:
+    elif tp_ready:
         reason = "take profit"
     elif same_class and armed and not riding and (pos["peak"] - mid >= cfg["trail_pct"] or edge <= 0):
         reason = "profit locked" if bid > pos["entry"] else "gave back profit"
