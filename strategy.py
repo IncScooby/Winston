@@ -136,7 +136,7 @@ def evaluate_entry(cfg: Dict[str, Any], c: Dict[str, Any]):
     Returns (side, p_win, edge, gates, info). `gates` is also what the dashboard renders."""
     elapsed, move, sig, q = c["elapsed"], c["move"], c["signal"], c["quote"]
     side, conf = sig.get("side"), sig.get("confidence")
-    terry = cfg["signal_source"] == "terrycalls"
+    terry = cfg["signal_source"] in ("terrycalls", "smart")
     left = WINDOW - elapsed
     G: List[Dict[str, Any]] = []
 
@@ -273,3 +273,61 @@ def momentum_signal(cfg: Dict[str, Any], move: float, left: float, est_vol_pct: 
               f"before I consider a trade.")
     return {"source": "momentum", "side": lean if strong else None, "lean": lean, "confidence": conf,
             "status": "ready" if strong else "waiting", "detail": detail}
+
+# ------------------------------------------------------------ smart signal ----
+def track_record(rounds: List[Dict[str, Any]], key: str, n: int = 24) -> Tuple[int, int]:
+    """(hits, total) for a signal ('terry' or 'mom') over the last n finished rounds where it made a call."""
+    seen = [r for r in rounds if r.get(key) and r.get("outcome")][-n:]
+    return sum(1 for r in seen if r[key] == r["outcome"]), len(seen)
+
+
+def smoothed_acc(hits: int, total: int, prior: float = 0.55, weight: int = 6) -> float:
+    """Hit rate pulled toward a prior so 2 lucky calls don't count as a track record."""
+    return (hits + prior * weight) / (total + weight)
+
+
+def recent_up_share(rounds: List[Dict[str, Any]], n: int = 5) -> Optional[float]:
+    last = [r["outcome"] for r in rounds if r.get("outcome")][-n:]
+    return None if len(last) < 3 else sum(1 for o in last if o == "UP") / len(last)
+
+
+def fuse_signal(cfg: Dict[str, Any], mom: Dict[str, Any], terry: Optional[Dict[str, Any]],
+                rounds: List[Dict[str, Any]], terry_lean: Optional[str] = None) -> Dict[str, Any]:
+    """Smart source: BTC momentum is the base; Terry's call is trusted in proportion to how often he has been right
+    lately. If Terry is late, silent or wrong too often, momentum trades alone. If Terry and the BTC gap disagree,
+    the gap wins (that is real price evidence), unless the gap is still too small to count."""
+    th, tt = track_record(rounds, "terry")
+    mh, mt = track_record(rounds, "mom")
+    acc_t, acc_m = smoothed_acc(th, tt), smoothed_acc(mh, mt)
+    share = recent_up_share(rounds)
+    tilt = cfg.get("lean_tilt", 0.03)
+    m_side, m_conf = mom.get("side"), mom.get("confidence")
+    if m_side and m_conf is not None and share is not None and tilt:
+        pull = (share - 0.5) * 2 * tilt * 100  # at most +/- tilt points, toward the side the last rounds favoured
+        m_conf = min(95.0, max(50.0, m_conf + (pull if m_side == "UP" else -pull)))
+    rec = f"Terry {th}/{tt}" if tt else "Terry no record yet"
+    rec += f", momentum {mh}/{mt}" if mt else ""
+
+    def out(side, conf, status, detail):
+        return {"source": "smart", "side": side, "lean": side or mom.get("lean"), "confidence": conf, "status": status,
+                "detail": detail, "terry_acc": round(acc_t, 3), "mom_acc": round(acc_m, 3), "record": rec}
+
+    t_side = (terry or {}).get("side")
+    t_conf = (terry or {}).get("confidence")
+    if t_side and t_conf is not None and acc_t >= 0.5:
+        shrink = min(1.0, max(0.0, (acc_t - 0.5) / 0.15))  # Terry at 50% accuracy counts for nothing, 65% for full
+        t_p = 50.0 + (t_conf - 50.0) * shrink
+        if m_side and m_side != t_side:
+            return out(m_side, m_conf, "conflict",
+                       f"Terry says {t_side} but BTC is on the {m_side} side of the target. Following BTC ({rec}).")
+        if m_side == t_side:
+            return out(t_side, min(95.0, max(t_p, m_conf or 0) + 3), "agree",
+                       f"Terry and BTC both say {t_side} ({rec}).")
+        return out(t_side, t_p if t_p > 50 else None, "terry",
+                   f"Terry says {t_side} and BTC hasn't moved against it yet ({rec}).")
+    if m_side:
+        why = ("Terry has no call yet" if not t_side else f"Terry has been right only {th}/{tt} lately, so I'm ignoring him")
+        return out(m_side, m_conf, "momentum", f"{why}. BTC momentum says {m_side} ({rec}).")
+    base = mom.get("detail", "Waiting for a clear move.")
+    hint = f" Terry leans {terry_lean}." if terry_lean else ""
+    return out(None, None, "waiting", base + hint)

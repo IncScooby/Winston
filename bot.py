@@ -116,7 +116,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "stake_usd": 10.0, "fee_pct": 2.0, "max_daily_loss": 30.0, "max_live_stake": 25.0,
     "max_stake_pct_balance": 25.0,
     # modes
-    "signal_source": "terrycalls" if os.environ.get("TERRY_API_KEY", "").strip() else "momentum",
+    "signal_source": "smart",
     "winston_veto": True, "live_trading": False, "paused": False,
 }
 RANGES = {  # kept wide so the dashboard sliders are never silently clamped
@@ -294,7 +294,7 @@ def check_schema() -> list:
 
 cfg: Dict[str, Any] = dict(DEFAULT_CONFIG)
 cfg_meta = {"version": 0, "updated": time.time()}
-SCHEMA = 5  # bump when defaults change meaning; older saved exit/risk settings are then reset
+SCHEMA = 6  # bump when defaults change meaning; older saved exit/risk settings are then reset
 RESET_KEYS = {"stop_loss", "take_profit", "min_hold_sec", "trail_pct", "max_trades_per_window", "reentry_cooldown_sec",
               "min_confidence", "min_entry_price", "max_entry_price", "inval_buffer_pct", "inval_hold_sec",
               "entry_min_sec", "entry_max_sec", "force_exit_sec", "min_btc_move", "min_win_prob"}
@@ -304,7 +304,7 @@ st: Dict[str, Any] = {
     "ticks": deque(maxlen=600), "history": [], "odds_hist": [],
     "window_start": None, "window_open": None, "open_source": "", "partial": False,
     "win_trades": {}, "win_losses": {}, "side_block": {}, "last_exit_loss": False, "basis": 0.0,
-    "loss_streak": 0, "pause_until": 0.0, "tick_buf": [],
+    "loss_streak": 0, "pause_until": 0.0, "tick_buf": [], "rounds": [], "cfg_backups": [], "round_terry": None, "round_mom": None,
     "mid_hist": deque(maxlen=400), "gates": [], "eval": {}, "side_since": {"side": None, "since": 0.0}, "last_exit_ts": 0.0, "entry_block_until": 0.0,
     "terry": None, "terry_status": "starting", "terry_key": None,
     "gamma": {}, "gamma_status": "starting", "clob": None, "clob_status": "starting",
@@ -484,8 +484,8 @@ def clean_value(key: str, value: Any) -> Any:
         v = min(hi, max(lo, float(value)))
         return int(round(v)) if key in INT_KEYS else v
     if key == "signal_source":
-        if value not in ("terrycalls", "momentum"):
-            raise ValueError("signal_source must be 'terrycalls' or 'momentum'")
+        if value not in ("smart", "terrycalls", "momentum"):
+            raise ValueError("signal_source must be 'smart', 'terrycalls' or 'momentum'")
         return value
     if key in BOOL_KEYS:
         return bool(value)
@@ -501,7 +501,13 @@ def set_cfg(key: str, value: Any) -> None:
 def save_state() -> None:
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        payload = {"schema": SCHEMA, "trades": st["trades"][-2000:], "config": {**cfg, "live_trading": False}}
+        cur = {**cfg, "live_trading": False}
+        bk = st.setdefault("cfg_backups", [])
+        if not bk or {k: v for k, v in bk[-1]["config"].items()} != cur:
+            bk.append({"ts": int(time.time()), "config": cur})
+            del bk[:-10]
+        payload = {"schema": SCHEMA, "trades": st["trades"][-2000:], "config": cur,
+                   "rounds": st.get("rounds", [])[-200:], "cfg_backups": bk}
         tmp = STATE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload))
         tmp.replace(STATE_FILE)
@@ -514,11 +520,12 @@ def load_state() -> None:
         if STATE_FILE.exists():
             data = json.loads(STATE_FILE.read_text())
             st["trades"] = list(data.get("trades", []))[-2000:]
-            stale = data.get("schema") != SCHEMA
-            if stale:
-                add_log("Old saved settings found: exit/entry limits reset to the new defaults.")
+            st["rounds"] = list(data.get("rounds", []))[-200:]
+            st["cfg_backups"] = list(data.get("cfg_backups", []))[-10:]
+            # Saved settings are NEVER reset by an update (that is what used to stop trading after each release).
+            # Settings added in a newer version simply start at their default.
             for k, v in (data.get("config") or {}).items():
-                if k in cfg and k != "live_trading" and not (stale and k in RESET_KEYS):
+                if k in cfg and k != "live_trading":
                     try:
                         cfg[k] = clean_value(k, v)
                     except Exception:  # noqa: BLE001
@@ -681,11 +688,7 @@ def get_quote(left: float, move_pct: float) -> Dict[str, Any]:
     return {"up": round(up, 3), "down": round(dn, 3), "source": "estimated", "age": 0.0}
 
 
-def signal_snapshot(move: float, left: float) -> Dict[str, Any]:
-    src = cfg["signal_source"]
-    if src == "momentum":
-        return strat.momentum_signal(cfg, move, left, EST_VOL_PCT)
-
+def terry_signal(left: float) -> Dict[str, Any]:
     def none(status: str, detail: str, lean: Optional[str] = None) -> Dict[str, Any]:
         return {"source": "terrycalls", "side": None, "lean": lean, "confidence": None,
                 "status": status, "detail": detail}
@@ -715,6 +718,19 @@ def signal_snapshot(move: float, left: float) -> Dict[str, Any]:
         return none(status, "Terry made a call but I couldn't read its side or confidence, so I'm skipping it.", lean)
     return none(status, f"Terry is {status}" + (f" and leaning {lean}" if lean else "")
                 + ", with no call to follow yet.", lean)
+
+
+def signal_snapshot(move: float, left: float) -> Dict[str, Any]:
+    src = cfg["signal_source"]
+    mom = strat.momentum_signal(cfg, move, left, EST_VOL_PCT)
+    if src == "momentum":
+        return mom
+    ter = terry_signal(left)
+    if ter.get("side") and st["round_terry"] is None:
+        st["round_terry"] = ter["side"]  # Terry's first call this round, scored when the round ends
+    if src == "terrycalls":
+        return ter
+    return strat.fuse_signal(cfg, mom, ter if ter.get("side") else None, st["rounds"], ter.get("lean"))
 
 
 def terry_announce() -> None:
@@ -1081,6 +1097,16 @@ async def on_new_window(ws: int, elapsed: float, btc: float) -> None:
             final = (price_at(ws) or btc) + st["basis"]
             won = (pos["side"] == "UP") == (final >= (st["window_open"] or final))
         await close_position(1.0 if won else 0.0, f"window expired ({'won' if won else 'lost'})", settle=True)
+    if st["window_start"] is not None and st["window_open"] and not st["partial"]:
+        final = (price_at(ws) or btc) + st["basis"]
+        outcome = "UP" if final >= st["window_open"] else "DOWN"
+        st["rounds"].append({"ws": st["window_start"], "outcome": outcome, "terry": st["round_terry"], "mom": st["round_mom"]})
+        del st["rounds"][:-200]
+        th, tt = strat.track_record(st["rounds"], "terry")
+        mh, mt = strat.track_record(st["rounds"], "mom")
+        add_log(f"Round ended {outcome}. Terry {th}/{tt} right lately, Winston's lean {mh}/{mt}.")
+        save_state()
+    st["round_terry"], st["round_mom"] = None, None
     st["window_start"] = ws
     for d in (st["win_trades"], st["win_losses"], st["side_block"]):
         for k in [k for k in d if k < ws - 3 * WINDOW]:
@@ -1212,6 +1238,8 @@ async def tick() -> None:
         st["odds_hist"].append([ts, round(q["up"] / total * 100.0, 1)])
         del st["odds_hist"][:-900]
     st["signal"] = signal_snapshot(move, WINDOW - elapsed)
+    if st["round_mom"] is None and elapsed >= 45 and abs(move) >= cfg["min_btc_move"] and not st["partial"]:
+        st["round_mom"] = "UP" if move > 0 else "DOWN"  # Winston's own lean at 45s, scored when the round ends
     lean = "UP" if move >= cfg["min_btc_move"] else "DOWN" if move <= -cfg["min_btc_move"] else None
     if st["side_since"]["side"] != lean:
         st["side_since"] = {"side": lean, "since": now}
@@ -1641,6 +1669,14 @@ def balance_view() -> Dict[str, Any]:
             "error": a.get("error", ""), "fields": a.get("fields", [])}
 
 
+def track_summary() -> Dict[str, Any]:
+    r = st["rounds"]
+    th, tt = strat.track_record(r, "terry")
+    mh, mt = strat.track_record(r, "mom")
+    return {"terry": [th, tt], "winston": [mh, mt], "up_share": strat.recent_up_share(r),
+            "last": [x["outcome"] for x in r[-8:]]}
+
+
 def build_state(since: Optional[int] = None) -> Dict[str, Any]:
     now = time.time()
     ws = st["window_start"] or window_of(now)
@@ -1674,7 +1710,7 @@ def build_state(since: Optional[int] = None) -> Dict[str, Any]:
         "odds_diag": {"ws_reason": st["ws_reason"], "ws_status": st["pm_status"], "subscribed": len(st["pm_sub"]),
                       "books": len(st["books"]), "rejects_this_round": dict(st["ws_rej"]),
                       "sources_this_round": dict(st["src_count"])},
-        "signal": st["signal"], "gates": st["gates"], "eval": st["eval"],
+        "signal": st["signal"], "track": track_summary(), "gates": st["gates"], "eval": st["eval"],
         "terry": {"enabled": bool(os.environ.get("TERRY_API_KEY", "").strip()), "status": st["terry_status"]},
         "polymarket": {"status": st["gamma_status"], "live": st["clob_status"], "ws": st["pm_status"]},
         "position": position_view(),
