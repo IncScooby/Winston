@@ -106,3 +106,7 @@ index.html:
   (2) New signal_source "smart" (default): strategy.fuse_signal blends momentum with Terry, weighting Terry by his rolling hit rate (st["rounds"] records outcome, Terry's first call, Winston's 45s lean). Terry wrong/late -> momentum alone; Terry vs BTC disagree -> BTC wins.
   (3) Dashboard: pinch-zoom + drag-pan on main chart and Pro chart, instant taps, tooltips only on hover devices, Pro chart no longer blanks on fetch failure, optional Vice theme (moon button, saved in localStorage), Smart/Terry only/Momentum switch.
 - Still open: add a "My settings" preset (user's old values lost with the volume wipe; ask for a screenshot), user-accounts/login/Polymarket-link/email ideas (NOT built; needs real auth, keep keys server-side, never email secrets), backtest smart vs terry-only on real ticks.jsonl after a week.
+
+## Update 2026-11-28 (late)
+- Added preset "My settings" (id mine) from the user's screenshots (the settings that were printing: +6c fixed TP, stop .055, entry 0-299s, 1 trade/round, price band .29-.86, min edge .02, min_win_prob .62). hold_to_settle_price set to 1.0 (user dislikes riding to 95/99%; his saved value was 0.95 = the cause).
+- Evidence: ~18 of 19 visible paper trades were take-profit +$3-7, one emergency stop -$9.97 (paper fills are optimistic). Next: backtest "mine" vs others with backtest.py --compare; check real odds lag on ticks.jsonl.
