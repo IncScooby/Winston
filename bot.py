@@ -1,35 +1,40 @@
 """
-Winston v6 -- 5-Minute BTC Up/Down desk. 24/7 cloud engine (FastAPI + asyncio).
+Winston v9 -- 5-Minute BTC Up/Down desk. 24/7 cloud engine (FastAPI + asyncio).
 
-WHAT CHANGED vs v5 (made to match the new Vice City index.html)
-  * New entry filters the dashboard presets/sliders already send:
-      confirm_sec      signal + every filter must hold this long before a buy
-      min_edge         our confidence minus the price we pay must be at least this (buy when odds lag)
-      align_min_odds   the market's own price on our side must be at least this (crowd roughly agrees)
-      max_spread       skip when the buy/sell gap on our contract is wider than this
-  * Losing-streak breaker: loss_streak_pause losses in a row -> sit out streak_pause_windows full rounds.
-  * /state.risk now reports loss_streak + pause_left (the page's status strip and checklist use them).
-  * Prices in Winston's chat are written in cents to match the page.
-  * Default settings are now the "Scalper" preset. Saved exit/entry settings are reset once (SCHEMA 3).
-  * Everything else (feeds, exits, live safety, /kill, account) is unchanged from v5.
+v9 = v8 + data export (GET /export, zip of ticks/events/state) + new default "Early scalp" (Scalper timing with
+     Patient quality gates; chosen by backtest, see BACKTEST.md) + a rebuilt dashboard (index.html).
+
+v8 = v7 + the owner-feedback fixes. Nothing from v7 was removed.
+  * Controls: ONE schema (CONTROLS) drives the dashboard sliders, number boxes, tooltips and POST /config, so the UI
+    and the server can't drift. Every key in DEFAULT_CONFIG is either in the schema or listed in INTERNAL_KEYS.
+  * Presets live on the server (Default / Patient / Scalper / Hunter), set EVERY preset key, and are sent in /state.
+  * Exits: new `room` entry gate + take profit clamped to max_tp_price (no more waiting for 99c), optional
+    exit_confirm_sec, and manual_hands_off (Winston never auto-sells a trade you opened by hand).
+  * Optional rules after a loss: allow_reentry_after_loss, allow_flip (both OFF by default).
+  * Odds diagnostics: every time the order-book stream is NOT used, the reason + numbers are logged (rate limited),
+    a per-round odds summary is logged, and GET /debug/alignment shows target / prices / basis / odds source / WS state
+    and probes Polymarket's Gamma JSON for a price-to-beat field.
+  * /state gets: schema, presets, odds_diag, risk.streak, risk.last10 (additions only).
   * Live trading still ALWAYS boots OFF. Nothing here is a profit guarantee.
 
 Environment variables
   ADMIN_TOKEN (required for live) | TERRY_API_KEY | POLYMARKET_KEY_ID | POLYMARKET_SECRET_KEY
-  BOT_NAME | DATA_DIR | TZ_NAME | EST_VOL_PCT | TERRY_POLL_SEC | ACCOUNT_POLL_SEC
+  BOT_NAME | DATA_DIR | TZ_NAME | EST_VOL_PCT | TERRY_POLL_SEC | ACCOUNT_POLL_SEC | RECORD_TICKS (default 1)
   LIVE_SLIPPAGE | LIVE_TIF | LIVE_SLUG_TEMPLATE | LIVE_FILL_WAIT_SEC | PM_WS_URL
   LIVE_UP_OPEN_INTENT / LIVE_UP_CLOSE_INTENT / LIVE_DOWN_OPEN_INTENT / LIVE_DOWN_CLOSE_INTENT
 """
 
 import asyncio
 import hmac
+import io
+import zipfile
 import json
 import math
 import os
 import re
 import secrets
 import time
-from collections import deque
+from collections import Counter, deque
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -40,8 +45,10 @@ import requests
 import websockets
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, create_model
+
+import strategy as strat
 
 try:  # live SDK is optional until you flip the switch
     from polymarket_us import PolymarketUS
@@ -57,6 +64,8 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("DATA_DIR", str(BASE_DIR)))
 STATE_FILE = DATA_DIR / "desk_state.json"
 EVENT_FILE = DATA_DIR / "events.jsonl"
+TICK_FILE = DATA_DIR / "ticks.jsonl"
+RECORD_TICKS = os.environ.get("RECORD_TICKS", "1").strip() not in ("0", "false", "no")
 TZ = ZoneInfo(os.environ.get("TZ_NAME", "America/Los_Angeles"))
 
 EST_VOL_PCT = float(os.environ.get("EST_VOL_PCT", "0.10"))
@@ -75,23 +84,34 @@ LIVE_INTENTS = {
 }
 # Max age (s) before the next price source down the list is used.
 FRESH_PM_LINK, FRESH_CLOB, FRESH_TERRY, FRESH_GAMMA = 15.0, 6.0, 8.0, 15.0
+PAIR_TOL = 0.08  # Up+Down mids must sum to ~1, otherwise the pair is stale or from a mismatched market
 
 ADMIN_TOKEN_ENV = os.environ.get("ADMIN_TOKEN", "").strip()
 ADMIN_TOKEN = ADMIN_TOKEN_ENV or secrets.token_urlsafe(18)
 
 DEFAULT_CONFIG: Dict[str, Any] = {
-    # entry (defaults = the dashboard's "Scalper" preset)
+    # entry
+    # v9 default = "Early scalp": act in the first 75s, but only on setups that pass Patient's quality floor
+    # (win chance >= 64%, edge >= 3 pts). Backtests: Scalper timing + Patient quality had the best risk-adjusted
+    # result across market lags (see BACKTEST.md). Synthetic evidence only.
     "min_confidence": 55.0, "min_btc_move": 0.006, "entry_min_sec": 5, "entry_max_sec": 75,
     "max_entry_price": 0.72, "min_entry_price": 0.40,
-    "confirm_sec": 1.5, "min_edge": 0.01, "align_min_odds": 0.50, "max_spread": 0.04,
+    # structural confirmation + math gates
+    "confirm_sec": 1.5, "min_edge": 0.03, "align_min_odds": 0.50, "max_spread": 0.04,
+    "terry_weight": 0.5, "vol_lookback_sec": 90, "min_win_prob": 0.64,
+    "chop_lookback_sec": 30, "max_chop_crosses": 2,
     # multi-trade
-    "max_trades_per_window": 2, "reentry_cooldown_sec": 6, "after_loss_cooldown_sec": 30, "max_window_losses": 1,
+    "max_trades_per_window": 2, "reentry_cooldown_sec": 6, "after_loss_cooldown_sec": 30, "max_window_losses": 2,
     "knife_pts": 0.05, "knife_window_sec": 6,
-    "loss_streak_pause": 3, "streak_pause_windows": 2,
     # exits
-    "take_profit": 0.06, "stop_loss": 0.12, "force_exit_sec": 120,
+    "take_profit": 0.06, "stop_loss": 0.12, "force_exit_sec": 150, "scalp_mode": True,
     "inval_buffer_pct": 0.015, "inval_hold_sec": 4.0, "min_hold_sec": 3.0,
     "trail_pct": 0.04, "hold_to_settle_price": 0.95,
+    # v8: exit + re-entry options
+    "max_tp_price": 0.97, "exit_confirm_sec": 0.0, "manual_hands_off": True,
+    "allow_reentry_after_loss": False, "allow_flip": True,
+    # losing-streak breaker: N losses in a row -> sit out M full rounds
+    "loss_streak_pause": 3, "streak_pause_windows": 2,
     # sizing / live safety
     "stake_usd": 10.0, "fee_pct": 2.0, "max_daily_loss": 30.0, "max_live_stake": 25.0,
     "max_stake_pct_balance": 25.0,
@@ -109,28 +129,183 @@ RANGES = {  # kept wide so the dashboard sliders are never silently clamped
     "min_hold_sec": (0.0, 60.0), "trail_pct": (0.005, 1.0), "hold_to_settle_price": (0.5, 1.0),
     "max_stake_pct_balance": (0.0, 100.0),
     "after_loss_cooldown_sec": (0.0, 600.0), "max_window_losses": (1, 20), "knife_pts": (0.0, 0.5),
-    "knife_window_sec": (1.0, 60.0),
-    "confirm_sec": (0.0, 10.0), "min_edge": (0.0, 0.5), "align_min_odds": (0.0, 0.95), "max_spread": (0.0, 0.5),
+    "knife_window_sec": (1.0, 60.0), "confirm_sec": (0.0, 30.0), "min_edge": (0.0, 0.5), "align_min_odds": (0.3, 0.95),
+    "max_spread": (0.005, 0.5), "terry_weight": (0.0, 1.0), "vol_lookback_sec": (15, 300),
+    "min_win_prob": (0.0, 0.99), "chop_lookback_sec": (5, 120), "max_chop_crosses": (0, 20),
     "loss_streak_pause": (1, 10), "streak_pause_windows": (0, 12),
+    "max_tp_price": (0.5, 0.995), "exit_confirm_sec": (0.0, 10.0),
 }
 INT_KEYS = {"entry_min_sec", "entry_max_sec", "force_exit_sec", "max_trades_per_window", "max_window_losses",
-            "loss_streak_pause", "streak_pause_windows"}
-BOOL_KEYS = ("live_trading", "paused", "winston_veto")
+            "max_chop_crosses", "loss_streak_pause", "streak_pause_windows"}
+BOOL_KEYS = ("live_trading", "paused", "winston_veto", "scalp_mode", "manual_hands_off",
+             "allow_reentry_after_loss", "allow_flip")
+
+# ---------------------------------------------------------------- CONTROLS ----
+# (key, group, label, kind, lo, hi, step, fmt, help). This ONE list drives the dashboard controls.
+# fmt: p0/p1/p3 = value already in percent; f0 = fraction shown as %; pt = fraction shown as points; s0/s1 seconds;
+#      usd; int.  The number box next to each slider accepts values outside the slider range (the server clamps to RANGES).
+CONTROLS = [
+    ("min_confidence", "Signal & timing", "Min confidence", "num", 30, 95, 1, "p0",
+     "How sure the signal (Terry's call, or my momentum model) must be before I consider a trade. Higher = fewer, pickier trades."),
+    ("min_btc_move", "Signal & timing", "Min BTC move from target", "num", 0, 0.1, 0.001, "p3",
+     "How far BTC must already be from the target, on the side I want, before I enter. 0.020% is about $13 at today's price. Lower = enters sooner and on weaker moves."),
+    ("terry_weight", "Signal & timing", "Terry weight in win chance", "num", 0, 1, 0.05, "f0",
+     "Terry Calls mode only: how much Terry's confidence counts versus my own volatility model when estimating the win chance. 50% = equal mix."),
+    ("entry_min_sec", "Signal & timing", "Start entering at", "num", 0, 120, 1, "s0",
+     "Seconds after the round opens before I'm allowed to enter. Very early the target gap is tiny and noisy."),
+    ("entry_max_sec", "Signal & timing", "Stop entering after", "num", 20, 240, 1, "s0",
+     "Seconds into the round after which I stop opening new trades. Later entries have less time to work."),
+    ("confirm_sec", "Confirmation & gates", "Must hold side for", "num", 0, 15, 0.5, "s1",
+     "BTC must stay on the same side of the target this long (and the last 8 seconds must be sloping my way) before I enter. Filters flickers."),
+    ("chop_lookback_sec", "Confirmation & gates", "Chop look-back", "num", 5, 120, 5, "s0",
+     "How many seconds back I count how often BTC crossed the target line."),
+    ("max_chop_crosses", "Confirmation & gates", "Max target crosses", "num", 0, 6, 1, "int",
+     "If BTC crossed the target more than this many times in the look-back, it's noise, not momentum, and I skip."),
+    ("align_min_odds", "Confirmation & gates", "Market must agree at least", "num", 0.3, 0.9, 0.01, "f0",
+     "The contract I want must be priced at least this high by the market, so I'm not betting against the crowd."),
+    ("max_spread", "Confirmation & gates", "Max spread", "num", 0.005, 0.2, 0.005, "pt",
+     "Biggest gap allowed between the buy price and the sell price. A wide spread eats your profit the moment you enter."),
+    ("knife_pts", "Confirmation & gates", "Falling-knife drop", "num", 0, 0.3, 0.01, "pt",
+     "If the contract I want fell by this many points in the knife window, I skip it (price is collapsing)."),
+    ("knife_window_sec", "Confirmation & gates", "Falling-knife window", "num", 1, 30, 1, "s0",
+     "How many seconds back I look for a fast price drop."),
+    ("vol_lookback_sec", "Confirmation & gates", "Volatility look-back", "num", 15, 300, 5, "s0",
+     "Seconds of recent BTC movement used to measure how jumpy the market is for the win-chance math."),
+    ("min_entry_price", "Price & edge", "Min price I'll pay", "num", 0, 0.8, 0.01, "f0",
+     "I won't buy a contract cheaper than this. Very cheap contracts are cheap for a reason."),
+    ("max_entry_price", "Price & edge", "Max price I'll pay", "num", 0.5, 0.97, 0.01, "f0",
+     "I won't buy a contract more expensive than this. Expensive contracts leave little room to profit."),
+    ("min_edge", "Price & edge", "Min edge vs cost", "num", 0, 0.2, 0.005, "pt",
+     "My estimated win chance minus what the contract costs (with fees) must be at least this many points."),
+    ("min_win_prob", "Price & edge", "Min win chance", "num", 0.5, 0.95, 0.01, "f0",
+     "Absolute floor on my estimated win chance, on top of the edge check."),
+    ("max_trades_per_window", "Round limits", "Max trades per round", "num", 1, 6, 1, "int",
+     "Most trades I may open in one 5-minute round."),
+    ("max_window_losses", "Round limits", "Max losses per round", "num", 1, 6, 1, "int",
+     "After this many losing trades in a round I stop trading until the next one."),
+    ("reentry_cooldown_sec", "Round limits", "Cooldown after an exit", "num", 0, 60, 1, "s0",
+     "Seconds to wait after any exit before another entry in the same round."),
+    ("after_loss_cooldown_sec", "Round limits", "Cooldown after a loss", "num", 0, 300, 5, "s0",
+     "Longer wait used instead when the last exit was a loss."),
+    ("allow_reentry_after_loss", "Round limits", "Re-buy the same side after a loss", "bool", 0, 1, 1, "bool",
+     "OFF (default): once a side loses in a round I won't buy it again that round. ON: I may, subject to the trade and loss limits above."),
+    ("allow_flip", "Round limits", "Flip to the other side after a loss", "bool", 0, 1, 1, "bool",
+     "OFF (default): after a loss in a round I don't switch to the opposite side. ON: I may, subject to the trade and loss limits above."),
+    ("loss_streak_pause", "Round limits", "Losses in a row before pausing", "num", 1, 10, 1, "int",
+     "Losing-streak breaker: this many losing trades in a row makes me sit out the next rounds."),
+    ("streak_pause_windows", "Round limits", "Rounds to sit out", "num", 0, 12, 1, "int",
+     "How many full rounds I sit out when the breaker trips. 0 turns the breaker off."),
+    ("take_profit", "Exits", "Take profit", "num", 0.02, 0.3, 0.01, "pt",
+     "Sell when the sell price is this many points above what I paid (never above the Max sell target below)."),
+    ("stop_loss", "Exits", "Emergency stop", "num", 0.03, 0.4, 0.01, "pt",
+     "Sell if the contract price falls this many points below what I paid (after the minimum hold)."),
+    ("max_tp_price", "Exits", "Max sell target", "num", 0.8, 0.99, 0.01, "f0",
+     "Contracts can't go past 100%, so a target near 99% rarely fills. Take profit is capped here, and I won't enter if the target wouldn't fit under it."),
+    ("exit_confirm_sec", "Exits", "Take-profit must hold for", "num", 0, 5, 0.5, "s1",
+     "The sell price must stay at the take-profit level this many seconds before I sell. 0 = sell instantly. A pause can catch a slightly better price but may also miss the exit; test on paper first."),
+    ("scalp_mode", "Exits", "Scalp mode", "bool", 0, 1, 1, "bool",
+     "ON: take the fixed profit and go. OFF: ride winners with a trailing stop instead."),
+    ("trail_pct", "Exits", "Trailing give-back", "num", 0.01, 0.3, 0.01, "pt",
+     "Scalp mode OFF only: sell after the price drops this many points from its best."),
+    ("hold_to_settle_price", "Exits", "Ride to the end above", "num", 0.8, 1, 0.01, "f0",
+     "If the contract is priced above this and BTC is on my side, I skip the time exit and let it settle."),
+    ("force_exit_sec", "Exits", "Time exit at", "num", 30, 290, 5, "s0",
+     "Seconds into the round when I close any open trade (unless riding a near-certain winner)."),
+    ("inval_buffer_pct", "Exits", "Gap flip buffer", "num", 0, 0.1, 0.005, "p3",
+     "How far BTC must go to the wrong side of the target before I treat my trade as invalidated."),
+    ("inval_hold_sec", "Exits", "Gap flip must last", "num", 0, 20, 0.5, "s1",
+     "BTC must stay on the wrong side this long before I exit. Prevents selling on a single spike."),
+    ("min_hold_sec", "Exits", "Minimum hold", "num", 0, 20, 0.5, "s1",
+     "The emergency stop can't fire until I've held this long. Stops instant knee-jerk exits."),
+    ("manual_hands_off", "Exits", "Hands-off my manual trades", "bool", 0, 1, 1, "bool",
+     "ON: if you buy by hand, I never auto-sell it. You use Cash out, or it settles at the end of the round (full win or full loss). OFF: my normal exit rules apply to it too."),
+    ("stake_usd", "Stake & live safety", "Stake per trade", "num", 1, 500, 1, "usd",
+     "Dollars per trade. In live mode it is also limited by the caps below."),
+    ("fee_pct", "Stake & live safety", "Fee estimate", "num", 0, 10, 0.1, "p1",
+     "Percent of the stake charged as fees in paper P&L and in my edge math."),
+    ("max_daily_loss", "Stake & live safety", "Daily loss limit (live)", "num", 1, 1000, 1, "usd",
+     "If today's live losses reach this, live trading switches itself back to paper."),
+    ("max_live_stake", "Stake & live safety", "Max live stake", "num", 1, 500, 1, "usd",
+     "Hard cap on dollars per live trade, whatever the stake slider says."),
+    ("max_stake_pct_balance", "Stake & live safety", "Max % of balance per trade", "num", 0, 100, 1, "p0",
+     "Live trades never use more than this share of your linked balance. 0 = no percentage cap."),
+]
+# Controlled by dedicated buttons in the header / controls tab, so not in the slider list.
+INTERNAL_KEYS = {"live_trading", "paused", "signal_source", "winston_veto"}
+STAKE_KEYS = {"stake_usd", "fee_pct", "max_daily_loss", "max_live_stake", "max_stake_pct_balance"}
+PRESET_KEYS = [c[0] for c in CONTROLS if c[0] not in STAKE_KEYS]
+SCHEMA_JSON = [{"key": k, "group": g, "label": lb, "kind": kd, "min": lo, "max": hi, "step": stp, "fmt": f, "help": h}
+               for (k, g, lb, kd, lo, hi, stp, f, h) in CONTROLS]
+
+
+def _preset(**over: Any) -> Dict[str, Any]:
+    v = {k: DEFAULT_CONFIG[k] for k in PRESET_KEYS}
+    v.update(over)
+    return v
+
+
+# Every preset sets EVERY preset key, so applying one visibly moves every slider.
+PRESET_LIST = [
+    {"id": "default", "label": "Early scalp", "emoji": "⚖️", "blurb": "Recommended. Enters in the first 75s on quality setups. Up to 2 trades.",
+     "values": _preset()},
+    {"id": "patient", "label": "Patient", "emoji": "🧘", "blurb": "Picky. 1 trade, longer window, small TP.",
+     "values": _preset(min_btc_move=0.02, min_confidence=62, min_win_prob=0.64, entry_min_sec=20, entry_max_sec=90,
+                       max_entry_price=0.70, min_entry_price=0.40, confirm_sec=3, min_edge=0.03, align_min_odds=0.55,
+                       max_spread=0.03, take_profit=0.06, stop_loss=0.10, trail_pct=0.04, max_chop_crosses=1,
+                       max_trades_per_window=1, allow_reentry_after_loss=False, allow_flip=False)},
+    {"id": "scalper", "label": "Scalper", "emoji": "⚡", "blurb": "Quick in-and-out. Up to 2 trades, may flip after a loss.",
+     "values": _preset(min_btc_move=0.006, min_confidence=55, min_win_prob=0.58, entry_min_sec=5, entry_max_sec=75,
+                       max_entry_price=0.72, min_entry_price=0.40, confirm_sec=1.5, min_edge=0.01, align_min_odds=0.50,
+                       max_spread=0.04, take_profit=0.06, stop_loss=0.12, trail_pct=0.04, max_chop_crosses=2,
+                       max_trades_per_window=2, allow_reentry_after_loss=False, allow_flip=True)},
+    {"id": "hunter", "label": "Hunter", "emoji": "🎯", "blurb": "Most active. Up to 3 trades, loosest gates, re-enters.",
+     "values": _preset(min_btc_move=0.003, min_confidence=50, min_win_prob=0.55, entry_min_sec=3, entry_max_sec=120,
+                       max_entry_price=0.78, min_entry_price=0.30, confirm_sec=1, min_edge=0, align_min_odds=0.45,
+                       max_spread=0.06, take_profit=0.06, stop_loss=0.12, trail_pct=0.04, max_chop_crosses=3,
+                       max_trades_per_window=3, max_window_losses=2, after_loss_cooldown_sec=15,
+                       allow_reentry_after_loss=True, allow_flip=True)},
+]
+
+
+def check_schema() -> list:
+    """Self-check: the schema, DEFAULT_CONFIG, RANGES and presets must agree. Returns a list of problems."""
+    bad, keys = [], [c[0] for c in CONTROLS]
+    for k in DEFAULT_CONFIG:
+        if k not in keys and k not in INTERNAL_KEYS:
+            bad.append(f"{k} is in DEFAULT_CONFIG but not in the controls schema")
+    for k in keys:
+        if k not in DEFAULT_CONFIG:
+            bad.append(f"{k} is in the schema but not in DEFAULT_CONFIG")
+    if len(set(keys)) != len(keys):
+        bad.append("duplicate keys in the schema")
+    for (k, _g, _l, kind, lo, hi, _s, _f, _h) in CONTROLS:
+        if kind == "bool" and k not in BOOL_KEYS:
+            bad.append(f"{k} is a bool control but not in BOOL_KEYS")
+        if kind == "num" and k in RANGES and not (RANGES[k][0] <= lo and hi <= RANGES[k][1]):
+            bad.append(f"{k} slider range {lo}-{hi} exceeds server range {RANGES[k]}")
+    for p in PRESET_LIST:
+        if set(p["values"]) != set(PRESET_KEYS):
+            bad.append(f"preset {p['id']} does not set every preset key")
+        for k, v in p["values"].items():
+            if k in RANGES and not (RANGES[k][0] <= v <= RANGES[k][1]):
+                bad.append(f"preset {p['id']}: {k}={v} outside the server range")
+    return bad
+
 
 cfg: Dict[str, Any] = dict(DEFAULT_CONFIG)
 cfg_meta = {"version": 0, "updated": time.time()}
-SCHEMA = 3  # bump when defaults change meaning; older saved exit/risk settings are then reset
+SCHEMA = 5  # bump when defaults change meaning; older saved exit/risk settings are then reset
 RESET_KEYS = {"stop_loss", "take_profit", "min_hold_sec", "trail_pct", "max_trades_per_window", "reentry_cooldown_sec",
               "min_confidence", "min_entry_price", "max_entry_price", "inval_buffer_pct", "inval_hold_sec",
-              "min_btc_move", "entry_min_sec", "entry_max_sec", "force_exit_sec", "max_window_losses"}
+              "entry_min_sec", "entry_max_sec", "force_exit_sec", "min_btc_move", "min_win_prob"}
 
 st: Dict[str, Any] = {
     "btc": None, "btc_ts": 0.0, "feed_source": "starting", "latency_ms": None,
     "ticks": deque(maxlen=600), "history": [], "odds_hist": [],
     "window_start": None, "window_open": None, "open_source": "", "partial": False,
     "win_trades": {}, "win_losses": {}, "side_block": {}, "last_exit_loss": False, "basis": 0.0,
-    "mid_hist": deque(maxlen=400), "last_exit_ts": 0.0, "entry_block_until": 0.0,
-    "loss_streak": 0, "pause_until": 0.0, "confirm": None,
+    "loss_streak": 0, "pause_until": 0.0, "tick_buf": [],
+    "mid_hist": deque(maxlen=400), "gates": [], "eval": {}, "side_since": {"side": None, "since": 0.0}, "last_exit_ts": 0.0, "entry_block_until": 0.0,
     "terry": None, "terry_status": "starting", "terry_key": None,
     "gamma": {}, "gamma_status": "starting", "clob": None, "clob_status": "starting",
     "books": {}, "pm_last_msg": 0.0, "pm_sub": set(), "pm_status": "starting",
@@ -138,6 +313,7 @@ st: Dict[str, Any] = {
     "position": None, "trades": [], "chat": [], "logs": [], "now_thinking": "Starting up…",
     "client": None, "creds": None, "live_error": "", "close_fail_ts": 0.0, "last_kind": {},
     "slug_ok": set(), "account": {"status": "not linked"},
+    "src_count": Counter(), "ws_reason": "starting", "ws_rej": Counter(), "diag_last": {},
     "lock": None, "evt": None, "acct_evt": None,
 }
 
@@ -177,15 +353,14 @@ def think(kind: str, text: str, tone: str = "wait") -> None:
 
 
 def pc(p: float) -> str:
-    return f"{p * 100:.0f}¢"
+    return f"{p * 100:.0f}%"
 
 
 def window_of(t: float) -> int:
     return int(t // WINDOW) * WINDOW
 
 
-def norm_cdf(x: float) -> float:
-    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+norm_cdf = strat.norm_cdf
 
 
 def est_probs(move_pct: float, left: float):
@@ -258,11 +433,7 @@ def odds_drop(side: str, secs: float) -> float:
     return (past - cur) if past is not None and cur is not None else 0.0
 
 
-def fill_px(q: Dict[str, Any], side: str, kind: str) -> float:
-    """Realistic fill price: buys pay the ask, sells hit the bid; falls back to the midpoint."""
-    k = side.lower()
-    v = q.get(f"{k}_ask") if kind == "buy" else q.get(f"{k}_bid")
-    return float(v if v else q[k])
+fill_px = strat.fill_px
 
 
 def to_plain(o: Any) -> Any:
@@ -412,6 +583,24 @@ def scoreboard(mode: str) -> Dict[str, Any]:
             "avg_trade": round(total / n, 2) if n else 0.0}
 
 
+def streak_info(mode: str) -> Dict[str, Any]:
+    """Current win/loss streak, best streaks, and the last 10 results for this mode."""
+    res = ["W" if t["pnl"] > 0 else "L" for t in st["trades"] if t.get("mode") == mode]
+    kind = res[-1] if res else None
+    n = 0
+    for r in reversed(res):
+        if r != kind:
+            break
+        n += 1
+    best = {"W": 0, "L": 0}
+    run, prev = 0, None
+    for r in res:
+        run = run + 1 if r == prev else 1
+        prev = r
+        best[r] = max(best[r], run)
+    return {"kind": kind, "n": n, "best_win": best["W"], "best_loss": best["L"], "last10": res[-10:]}
+
+
 # ================================================================== QUOTES ==
 def terry_matches(t: Dict[str, Any], left: float) -> bool:
     sl = t["item"].get("seconds_left")
@@ -431,17 +620,39 @@ def terry_fresh() -> Optional[Dict[str, Any]]:
     return None
 
 
-def ws_quote(slug: str, now: float) -> Optional[Dict[str, Any]]:
+def ws_reject(kind: str, detail: str, now: float) -> None:
+    """Record WHY the order-book stream was not used (counted per round, logged at most every 10s per reason)."""
+    st["ws_reason"] = f"{kind}: {detail}"
+    st["ws_rej"][kind] += 1
+    if now - st["diag_last"].get(kind, 0.0) >= 10:
+        st["diag_last"][kind] = now
+        add_log(f"ODDS: not using the live order book ({kind}): {detail}")
+        log_event("odds_reject", reason=kind, detail=detail)
+
+
+def ws_quote(slug: str, now: float, diag: bool = True) -> Optional[Dict[str, Any]]:
     """Primary source: live Polymarket order-book stream (best bid/ask for both contracts)."""
-    if now - st["pm_last_msg"] > FRESH_PM_LINK:
+    def no(kind: str, detail: str):
+        if diag:
+            ws_reject(kind, detail, now)
         return None
+
+    if now - st["pm_last_msg"] > FRESH_PM_LINK:
+        return no("ws_silent", f"no message from Polymarket for {now - st['pm_last_msg']:.0f}s "
+                               f"(status {st['pm_status']}, {len(st['pm_sub'])} tokens subscribed)")
     tok = (st["gamma"].get(slug) or {}).get("tokens") or {}
+    if not tok:
+        return no("no_tokens", f"no token ids cached for {slug} yet (gamma: {st['gamma_status']})")
     u, d = st["books"].get(tok.get("up")), st["books"].get(tok.get("down"))
     if not u or not d:
-        return None
+        return no("no_books", f"no order book received yet (up={'yes' if u else 'NO'}, down={'yes' if d else 'NO'}; "
+                              f"{len(st['pm_sub'])} tokens subscribed, {len(st['books'])} books known)")
     ub, ua, db, da = u.get("bid"), u.get("ask"), d.get("bid"), d.get("ask")
-    if None in (ub, ua, db, da) or not (0 < ub <= ua < 1 and 0 < db <= da < 1):
-        return None  # one-sided / empty book: fall through to REST midpoint
+    problem = strat.book_problem(ub, ua, db, da, PAIR_TOL)
+    if problem:
+        return no("invalid_book", problem)  # bad data: never traded on, REST fallback is used instead
+    if diag:
+        st["ws_reason"] = "ok"
     return {"up": round((ub + ua) / 2, 4), "down": round((db + da) / 2, 4),
             "up_bid": ub, "up_ask": ua, "down_bid": db, "down_ask": da,
             "source": "polymarket-ws", "age": round(now - min(u["ts"], d["ts"]), 1)}
@@ -454,16 +665,17 @@ def get_quote(left: float, move_pct: float) -> Dict[str, Any]:
     if q:
         return q
     c = st["clob"]
-    if c and c["slug"] == slug and now - c["fetched"] <= FRESH_CLOB:
+    if c and c["slug"] == slug and now - c["fetched"] <= FRESH_CLOB and abs(c["up"] + c["down"] - 1) <= PAIR_TOL:
         return {"up": c["up"], "down": c["down"], "source": "polymarket-live", "age": round(now - c["fetched"], 1)}
     t = terry_fresh()
     if t and now - t["fetched"] <= FRESH_TERRY and terry_matches(t, left):
         pr = t["item"].get("prices") or {}
         up, dn = norm_price(pr.get("up")), norm_price(pr.get("down"))
-        if up is not None and dn is not None:
+        if up is not None and dn is not None and abs(up + dn - 1) <= PAIR_TOL:
             return {"up": up, "down": dn, "source": "terrycalls", "age": round(now - t["fetched"], 1)}
     g = st["gamma"].get(slug)
-    if g and now - g["fetched"] <= FRESH_GAMMA and g["up"] is not None and g["down"] is not None:
+    if (g and now - g["fetched"] <= FRESH_GAMMA and g["up"] is not None and g["down"] is not None
+            and abs(g["up"] + g["down"] - 1) <= PAIR_TOL):
         return {"up": g["up"], "down": g["down"], "source": "polymarket", "age": round(now - g["fetched"], 1)}
     up, dn = est_probs(move_pct, left)
     return {"up": round(up, 3), "down": round(dn, 3), "source": "estimated", "age": 0.0}
@@ -472,15 +684,7 @@ def get_quote(left: float, move_pct: float) -> Dict[str, Any]:
 def signal_snapshot(move: float, left: float) -> Dict[str, Any]:
     src = cfg["signal_source"]
     if src == "momentum":
-        p_up, p_dn = est_probs(move, left)
-        lean = "UP" if move >= 0 else "DOWN"
-        conf = round(max(p_up, p_dn) * 100, 1)
-        strong = abs(move) >= cfg["min_btc_move"]
-        detail = (f"BTC is {move:+.3f}% from the target. My model gives {lean} a {conf:.0f}% chance." if strong else
-                  f"BTC is only {move:+.3f}% from the target. I need at least ±{cfg['min_btc_move']:.3f}% "
-                  f"before I consider a trade.")
-        return {"source": "momentum", "side": lean if strong else None, "lean": lean,
-                "confidence": conf, "status": "ready" if strong else "waiting", "detail": detail}
+        return strat.momentum_signal(cfg, move, left, EST_VOL_PCT)
 
     def none(status: str, detail: str, lean: Optional[str] = None) -> Dict[str, Any]:
         return {"source": "terrycalls", "side": None, "lean": lean, "confidence": None,
@@ -576,7 +780,7 @@ def live_slug() -> str:
     t = terry_fresh()
     if t:
         m = t["item"].get("market")
-        if isinstance(m, str) and re.fullmatch(r"[a-z0-9][a-z0-9\-_]{5,100}", m):
+        if isinstance(m, str) and re.fullmatch(r"[a-z0-9][a-z0-9\-_]{5,100}", m) and m.endswith(str(ws)):  # must be THIS window
             return m
     return LIVE_SLUG_TEMPLATE.format(ts=ws)
 
@@ -760,14 +964,13 @@ async def open_position(side: str, quote: Dict[str, Any], *, manual: bool, confi
         now = time.time()
         ws = st["window_start"]
         st["win_trades"][ws] = st["win_trades"].get(ws, 0) + 1
-        st["confirm"] = None  # a fresh confirmation is needed for any re-entry
         pos = {
             "id": f"t{int(now * 1000)}", "mode": mode, "side": side, "slug": slug, "window_start": ws,
             "opened_at": now, "entry": round(price, 4), "shares": shares, "stake": round(shares * price, 2),
             "price_source": quote["source"], "btc_open": st["window_open"], "btc_at_entry": btc_adj(),
             "move_pct_at_entry": round(move_pct, 4), "signal_source": "manual" if manual else cfg["signal_source"],
             "confidence": confidence, "manual": manual, "order_id": order.get("order_id"),
-            "fee_pct": cfg["fee_pct"], "peak": round(price, 4), "inval_since": None,
+            "fee_pct": cfg["fee_pct"], "peak": round(price, 4), "inval_since": None, "tp_since": None,
             "n_in_window": st["win_trades"][ws],
         }
         st["position"] = pos
@@ -826,11 +1029,11 @@ async def close_position(price: float, reason: str, settle: bool = False,
         st["position"] = None
         st["last_exit_ts"] = now
         st["last_exit_loss"] = pnl < 0 and not settle
-        if pnl < 0 and not settle:  # a loss: that side is off-limits for the rest of this window
+        note_streak(pos, pnl)
+        if pnl < 0 and not settle:  # a loss: that side is blocked for the rest of this window (unless allowed)
             w = pos["window_start"]
             st["win_losses"][w] = st["win_losses"].get(w, 0) + 1
             st["side_block"].setdefault(w, set()).add(pos["side"])
-        note_streak(pos, pnl)
         save_state()
         add_log(f"[{pos['mode'].upper()}] SELL {pos['side']} @ {price:.2f} ({reason}) pnl ${pnl:+.2f}")
         log_event("exit", id=pos["id"], mode=pos["mode"], side=pos["side"], exit=trade["exit"], reason=reason,
@@ -854,7 +1057,20 @@ def price_at(ts: float) -> Optional[float]:
     return best[1] if best and ts - best[0] <= 5 else None
 
 
+def log_odds_summary() -> None:
+    """One line per round: which odds source was really used, and why the order book was rejected."""
+    tot = sum(st["src_count"].values())
+    if not tot:
+        return
+    parts = ", ".join(f"{k} {v * 100 // tot}%" for k, v in st["src_count"].most_common())
+    add_log(f"Odds last round: {parts} | stream {st['pm_status']}, {len(st['pm_sub'])} tokens subscribed, "
+            f"book rejects {dict(st['ws_rej']) or 'none'}")
+    st["src_count"].clear()
+    st["ws_rej"].clear()
+
+
 async def on_new_window(ws: int, elapsed: float, btc: float) -> None:
+    log_odds_summary()
     pos = st["position"]
     if pos is not None and st["window_start"] is not None:
         q = st["last_quote"] or {}
@@ -870,6 +1086,7 @@ async def on_new_window(ws: int, elapsed: float, btc: float) -> None:
         for k in [k for k in d if k < ws - 3 * WINDOW]:
             del d[k]
     st["basis"] = 0.0
+    st["side_since"] = {"side": None, "since": time.time()}
     cb0 = price_at(ws) if elapsed <= 3 else hist_price_at(ws)
     open_price, source, partial = (cb0 if cb0 is not None else btc), "live feed", (cb0 is None and elapsed > 3)
     st["window_open"], st["open_source"], st["partial"] = open_price, source, partial
@@ -879,124 +1096,90 @@ async def on_new_window(ws: int, elapsed: float, btc: float) -> None:
 
 
 async def manage_position(q: Dict[str, Any], elapsed: float, move: float) -> None:
-    """Exits are driven by the target-to-BTC gap first, contract price second."""
+    """Exits are driven by the target-to-BTC gap first, contract price second (rules live in strategy.py)."""
     pos, now = st["position"], time.time()
     side = pos["side"]
     mid, bid = q[side.lower()], fill_px(q, side, "sell")
-    held = now - pos["opened_at"]
     same = price_class(q["source"]) == price_class(pos["price_source"])
-    pos["peak"] = max(pos.get("peak", pos["entry"]), mid)
-    edge = move if side == "UP" else -move  # % BTC is on our side of the target
-    if edge < -cfg["inval_buffer_pct"]:
-        pos["inval_since"] = pos.get("inval_since") or now
-    else:
-        pos["inval_since"] = None
-    riding = mid >= cfg["hold_to_settle_price"] and edge > 0  # near-certain winner: let it settle
-    armed = pos["peak"] >= pos["entry"] + cfg["take_profit"]
-    reason = None
-    if pos["inval_since"] and now - pos["inval_since"] >= cfg["inval_hold_sec"]:
-        reason = "gap invalidated"
-    elif same and held >= cfg["min_hold_sec"] and pos["entry"] - mid >= cfg["stop_loss"]:
-        reason = "emergency stop"
-    elif same and armed and not riding and (pos["peak"] - mid >= cfg["trail_pct"] or edge <= 0):
-        reason = "profit locked" if bid > pos["entry"] else "gave back profit"
-    elif elapsed >= cfg["force_exit_sec"] and not riding:
-        reason = "time exit"
+    reason, state = strat.exit_reason(cfg, pos, q, elapsed, move, now, same)
     if reason:
         if now - st["close_fail_ts"] >= 3:
             await close_position(bid, reason)
         return
-    state = "riding to settlement" if riding else ("trailing a winner" if armed else "holding")
+    if pos.get("manual") and cfg["manual_hands_off"]:
+        think(f"hold{pos['id']}:manual", f"Holding your manual {side} from {pc(pos['entry'])}, now {pc(mid)}. "
+                                         f"Hands-off is ON, so I won't sell it. Use Cash out when you want out.", "info")
+        return
+    edge = move if side == "UP" else -move
     think(f"hold{pos['id']}:{state}", f"{state.capitalize()} {side} from {pc(pos['entry'])}, now {pc(mid)}. "
                                      f"BTC is {edge:+.3f}% on my side of the target. I exit if the gap flips "
                                      f"for {cfg['inval_hold_sec']:.0f}s, not on price noise.", "info")
 
 
-async def consider_entry(q: Dict[str, Any], elapsed: float, move: float) -> None:
-    ws, sig, now = st["window_start"], st["signal"], time.time()
-    side, conf = sig["side"], sig["confidence"]
-    terry = cfg["signal_source"] == "terrycalls"
-    prev_conf, st["confirm"] = st["confirm"], None  # any early return below restarts the confirmation timer
-    view = (f"{'Terry says' if terry else 'My read says'} {side} at {conf:.0f}%"
-            if side and conf is not None else sig["detail"])
-    n = st["win_trades"].get(ws, 0)
-    if cfg["paused"]:
-        return think("paused", "I'm paused, so I'm only watching. Hit Resume when you want me trading.")
-    if st["partial"]:
-        return think("partial", "I joined this window late, so I don't trust the target price. Sitting this one out.")
+def evaluate_entry(q: Dict[str, Any], elapsed: float, move: float):
+    """Builds the context snapshot and runs strategy.evaluate_entry (the same function the backtester uses).
+    Returns (side, p_win, edge, gates)."""
+    ws, now = st["window_start"], time.time()
     if st["pause_until"] and now >= st["pause_until"]:
         st["pause_until"], st["loss_streak"] = 0.0, 0
         add_log("Losing-streak pause is over. Trading again.")
-    if now < st["pause_until"]:
-        return think(f"streak{int(st['pause_until'])}", f"{int(cfg['loss_streak_pause'])} losses in a row, so I'm "
-                                                       f"standing down for a few rounds to stop a bad patch compounding.")
-    if n >= cfg["max_trades_per_window"]:
-        return think(f"cap{ws}", f"That's my {n} trade(s) for this window. On to the next one.")
-    if st["win_losses"].get(ws, 0) >= cfg["max_window_losses"]:
-        return think(f"wl{ws}", f"{st['win_losses'][ws]} losses in this window, so I'm standing down until the next one.")
-    cd = cfg["after_loss_cooldown_sec"] if st["last_exit_loss"] else cfg["reentry_cooldown_sec"]
-    if n and now - st["last_exit_ts"] < cd:
-        return think(f"cool{ws}:{n}", "Cooling down after my last exit before I look for another entry.")
-    if now < st["entry_block_until"]:
-        return
-    if elapsed < cfg["entry_min_sec"]:
-        return think(f"early:{side}", f"{view}. Only {int(elapsed)}s in, I start at {cfg['entry_min_sec']}s.")
-    if elapsed > cfg["entry_max_sec"]:
-        return think("late", "Too late in this window to enter safely. On to the next one.")
-    if side is None:
-        return think(f"sig:{sig['status']}:{sig.get('lean')}", f"{sig['detail']} I'll keep watching.")
-    if conf is None or conf < cfg["min_confidence"]:
-        return think(f"lowconf:{side}", f"{view}, but I need at least {cfg['min_confidence']:.0f}%. Passing for now.")
-    if side in st["side_block"].get(ws, ()):
-        return think(f"blk{ws}:{side}", f"I already lost on {side} in this window, so I won't buy it again until the next one.")
-    edge = move if side == "UP" else -move
-    if terry and cfg["winston_veto"] and edge <= -cfg["min_btc_move"]:
-        return think(f"veto:{side}", f"{view}, but BTC is {move:+.3f}% vs the target, pointing the other way. "
-                                     f"I don't take calls the price disagrees with.", "info")
-    if n and edge < cfg["inval_buffer_pct"]:
-        return think(f"norecover{ws}:{n}", "I'm out of my last trade and BTC hasn't moved back to that side of the "
-                                           "target yet, so I'm waiting for the gap to confirm.")
+    sig = st["signal"]
+    ss = st["side_since"]
+    basis, target = st["basis"], st["window_open"]
+    prices = [p[1] + basis for p in st["history"][-150:] if p[0] >= ws]
+    ctx = {
+        "elapsed": elapsed, "move": move, "signal": sig, "quote": q, "prices": prices, "target": target,
+        "side_held": (now - ss["since"]) if ss["side"] == sig.get("side") and sig.get("side") else 0.0,
+        "odds_drop": {s: odds_drop(s, cfg["knife_window_sec"]) for s in ("UP", "DOWN")},
+        "n_trades": st["win_trades"].get(ws, 0), "n_losses": st["win_losses"].get(ws, 0),
+        "last_exit_loss": st["last_exit_loss"], "since_exit": now - st["last_exit_ts"],
+        "side_blocked": st["side_block"].get(ws, ()), "position": st["position"] is not None,
+        "paused": cfg["paused"], "partial": st["partial"], "entry_blocked": now < st["entry_block_until"],
+        "pause_left": max(0.0, st["pause_until"] - now), "live": cfg["live_trading"], "est_vol_pct": EST_VOL_PCT,
+    }
+    side, p, edge, G, info = strat.evaluate_entry(cfg, ctx)
+    st["eval"] = info
+    return side, p, edge, G
+
+
+async def consider_entry(q: Dict[str, Any], elapsed: float, move: float, res) -> None:
+    side, p, edge, G = res
+    ws, now = st["window_start"], time.time()
+    bad = next((g for g in G if not g["ok"]), None)
+    if bad:
+        return think(f"gate:{bad['key']}:{side}", f"Waiting. {bad['label']}." + (f" {bad['note']}" if bad["note"] else ""))
     price = fill_px(q, side, "buy")
-    if price > cfg["max_entry_price"]:
-        return think(f"pricey:{side}", f"{view}. But {side} already costs {pc(price)}, over my "
-                                       f"{pc(cfg['max_entry_price'])} limit, so the move is priced in. Passing.")
-    if price < cfg["min_entry_price"]:
-        return think(f"cheap:{side}", f"{view}. But the crowd only gives {side} {pc(price)}, so they strongly "
-                                      f"disagree. Passing.")
-    mid = q[side.lower()]
-    if mid < cfg["align_min_odds"]:
-        return think(f"align:{side}", f"{view}. But the market only prices {side} at {pc(mid)}, under my "
-                                      f"{pc(cfg['align_min_odds'])} agreement floor. Passing.")
-    bid_, ask_ = q.get(f"{side.lower()}_bid"), q.get(f"{side.lower()}_ask")
-    if bid_ is not None and ask_ is not None and ask_ - bid_ > cfg["max_spread"]:
-        return think(f"spread:{side}", f"{view}. But the buy/sell gap on {side} is {(ask_ - bid_) * 100:.0f}¢, wider "
-                                       f"than my {cfg['max_spread'] * 100:.0f}¢ limit, so the fill would cost too much.")
-    edge_px = conf / 100.0 - price
-    if edge_px < cfg["min_edge"]:
-        return think(f"noedge:{side}", f"{view}. But {side} costs {pc(price)}, so I only see {edge_px * 100:.1f}¢ of "
-                                       f"edge and I need {cfg['min_edge'] * 100:.1f}¢. The odds haven't lagged enough.")
-    drop = odds_drop(side, cfg["knife_window_sec"])
-    if drop >= cfg["knife_pts"]:
-        return think(f"knife:{side}", f"{view}, but {side} just fell {drop * 100:.0f} points in {cfg['knife_window_sec']:.0f}s. "
-                                      f"The market is moving against it, so I won't catch a falling knife.")
-    if cfg["live_trading"] and q["source"] == "estimated":
-        return think("estlive", "No real market price right now, so I won't place a live order.")
-    if cfg["confirm_sec"] > 0:
-        same = bool(prev_conf and prev_conf["ws"] == ws and prev_conf["side"] == side)
-        since = prev_conf["since"] if same else now
-        st["confirm"] = {"ws": ws, "side": side, "since": since}
-        if now - since < cfg["confirm_sec"]:
-            return think(f"confirm{ws}:{side}", f"{view}. Every check passes, so I'm confirming it for "
-                                                f"{cfg['confirm_sec']:.1f}s before I buy.")
-    why = (f"{view}, BTC {move:+.3f}% vs the target, {side} costs {pc(price)}, edge {edge_px * 100:.1f}¢"
-           + (f" (re-entry #{n + 1})" if n else "") + ".")
+    why = (f"Every gate passed: {side} held {cfg['confirm_sec']:.0f}s+, market {pc(q[side.lower()])}, win chance "
+           f"{p * 100:.0f}% vs cost {price * (1 + cfg['fee_pct'] / 100) * 100:.0f}% (+{edge * 100:.1f} pts).")
     try:
-        await open_position(side, q, manual=False, confidence=conf, move_pct=move, why=why)
+        await open_position(side, q, manual=False, confidence=st["signal"]["confidence"], move_pct=move, why=why)
     except Exception as e:  # noqa: BLE001
-        st["entry_block_until"] = time.time() + 10  # don't hammer the exchange every tick
+        st["entry_block_until"] = time.time() + 10
         add_log(f"Entry failed: {e}")
         log_event("error", where="entry", error=str(e))
         think(f"entryfail{ws}:{int(now)}", f"⚠️ I wanted to buy {side} but it failed: {e}", "loss")
+
+
+def record_tick(ts: int, btc: float, q: Dict[str, Any]) -> None:
+    """One JSON line per second with everything the strategy saw, so backtest.py can replay REAL market data.
+    Buffered and flushed every 20s; file rotates at 40 MB."""
+    if not RECORD_TICKS:
+        return
+    st["tick_buf"].append(json.dumps({
+        "ts": ts, "ws": st["window_start"], "btc": round(btc, 2), "basis": round(st["basis"], 2),
+        "target": st["window_open"], "up": q.get("up"), "down": q.get("down"), "ub": q.get("up_bid"),
+        "ua": q.get("up_ask"), "db": q.get("down_bid"), "da": q.get("down_ask"), "src": q.get("source"),
+        "partial": st["partial"]}, separators=(",", ":")))
+    if len(st["tick_buf"]) >= 20:
+        buf, st["tick_buf"] = st["tick_buf"], []
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            if TICK_FILE.exists() and TICK_FILE.stat().st_size > 40_000_000:
+                TICK_FILE.replace(TICK_FILE.with_suffix(".jsonl.1"))
+            with TICK_FILE.open("a") as f:
+                f.write("\n".join(buf) + "\n")
+        except Exception:  # noqa: BLE001
+            pass
 
 
 async def tick() -> None:
@@ -1019,6 +1202,9 @@ async def tick() -> None:
     move = (btc + st["basis"] - open_price) / open_price * 100.0
     q = get_quote(WINDOW - elapsed, move)
     st["last_quote"], st["last_move"] = q, move
+    if new_second:
+        record_tick(ts, btc, q)
+        st["src_count"][q["source"]] += 1
     if q["source"] != "estimated":
         st["mid_hist"].append((now, q["up"], q["down"]))
     if new_second:
@@ -1026,10 +1212,15 @@ async def tick() -> None:
         st["odds_hist"].append([ts, round(q["up"] / total * 100.0, 1)])
         del st["odds_hist"][:-900]
     st["signal"] = signal_snapshot(move, WINDOW - elapsed)
+    lean = "UP" if move >= cfg["min_btc_move"] else "DOWN" if move <= -cfg["min_btc_move"] else None
+    if st["side_since"]["side"] != lean:
+        st["side_since"] = {"side": lean, "since": now}
+    res = evaluate_entry(q, elapsed, move)
+    st["gates"] = res[3]
     if st["position"] is not None:
         await manage_position(q, elapsed, move)
     else:
-        await consider_entry(q, elapsed, move)
+        await consider_entry(q, elapsed, move, res)
 
 
 # =========================================================== BACKGROUND ==
@@ -1212,26 +1403,71 @@ async def terry_task() -> None:
         await asyncio.sleep(delay)
 
 
+SIDE_WORDS = {"up": "up", "yes": "up", "higher": "up", "down": "down", "no": "down", "lower": "down"}
+
+
+def _jl(v: Any) -> list:
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except Exception:  # noqa: BLE001
+            return []
+    return list(v or [])
+
+
 def fetch_gamma(slug: str) -> Dict[str, Any]:
+    """Parse Polymarket's event JSON into {up, down, tokens}. Outcome names are mapped by label (never by
+    position), closed markets are skipped, and an event whose slug doesn't match is rejected."""
     r = requests.get("https://gamma-api.polymarket.com/events", params={"slug": slug}, timeout=6)
     r.raise_for_status()
     data = r.json()
-    if not data:
+    ev = next((e for e in data if e.get("slug") == slug), None)
+    if ev is None:
         raise RuntimeError("market not listed yet")
-    market = data[0]["markets"][0]
-    outcomes, prices = market["outcomes"], market["outcomePrices"]
-    outcomes = json.loads(outcomes) if isinstance(outcomes, str) else outcomes
-    prices = json.loads(prices) if isinstance(prices, str) else prices
-    mapped = {str(o).lower(): norm_price(p) for o, p in zip(outcomes, prices)}
-    tokens: Dict[str, str] = {}
-    raw_ids = market.get("clobTokenIds")
-    if raw_ids:
-        try:
-            ids = json.loads(raw_ids) if isinstance(raw_ids, str) else raw_ids
-            tokens = {str(o).lower(): str(i) for o, i in zip(outcomes, ids)}
-        except Exception:  # noqa: BLE001
-            tokens = {}
-    return {"slug": slug, "up": mapped.get("up"), "down": mapped.get("down"), "tokens": tokens, "fetched": time.time()}
+    for market in ev.get("markets", []):
+        if market.get("closed"):
+            continue
+        outcomes, prices, ids = _jl(market.get("outcomes")), _jl(market.get("outcomePrices")), _jl(market.get("clobTokenIds"))
+        sides = [SIDE_WORDS.get(str(o).strip().lower()) for o in outcomes]
+        if set(sides) != {"up", "down"} or len(prices) != len(sides):
+            continue
+        px = {sd: norm_price(p) for sd, p in zip(sides, prices)}
+        tokens = {sd: str(i) for sd, i in zip(sides, ids)} if len(ids) == len(sides) else {}
+        return {"slug": slug, "up": px.get("up"), "down": px.get("down"), "tokens": tokens, "fetched": time.time()}
+    raise RuntimeError("no open Up/Down market in event")
+
+
+def probe_gamma(slug: str) -> Dict[str, Any]:
+    """Diagnostic for GET /debug/alignment: does Polymarket's Gamma JSON carry a price-to-beat / oracle field?
+    Lists the top-level keys and any scalar field whose name looks like a price, strike, target or oracle."""
+    try:
+        r = requests.get("https://gamma-api.polymarket.com/events", params={"slug": slug}, timeout=6)
+        r.raise_for_status()
+        ev = next((e for e in r.json() if e.get("slug") == slug), None)
+        if ev is None:
+            return {"error": "event not listed (yet)"}
+        pat = re.compile(r"price|strike|target|beat|oracle|chainlink|threshold|reference|open", re.I)
+        found: Dict[str, Any] = {}
+
+        def walk(o: Any, path: str, depth: int) -> None:
+            if depth > 4 or len(found) >= 60:
+                return
+            if isinstance(o, dict):
+                for k, v in o.items():
+                    p = f"{path}.{k}" if path else str(k)
+                    if isinstance(v, (dict, list)):
+                        walk(v, p, depth + 1)
+                    elif pat.search(str(k)) and v not in (None, ""):
+                        found[p] = v if not isinstance(v, str) else v[:120]
+            elif isinstance(o, list):
+                for i, v in enumerate(o[:5]):
+                    walk(v, f"{path}[{i}]", depth + 1)
+
+        walk(ev, "", 0)
+        mk = (ev.get("markets") or [{}])[0]
+        return {"event_keys": sorted(ev.keys()), "market_keys": sorted(mk.keys()), "candidate_fields": found}
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"}
 
 
 async def gamma_task() -> None:
@@ -1270,7 +1506,7 @@ async def clob_task() -> None:
     while True:
         try:
             slug = f"btc-updown-5m-{window_of(time.time())}"
-            if ws_quote(slug, time.time()):
+            if ws_quote(slug, time.time(), diag=False):
                 st["clob_status"] = "idle (ws ok)"
             else:
                 tok = (st["gamma"].get(slug) or {}).get("tokens") or {}
@@ -1315,6 +1551,8 @@ async def engine() -> None:
 async def lifespan(_app: FastAPI):
     st["lock"], st["evt"], st["acct_evt"] = asyncio.Lock(), asyncio.Event(), asyncio.Event()
     load_state()
+    for problem in check_schema():
+        add_log(f"SCHEMA PROBLEM: {problem}")
     say("sys", "boot", f"{BOT_NAME} is online · paper mode", "sys")
     if not ADMIN_TOKEN_ENV:
         print(f"\n*** ADMIN_TOKEN not set. Temporary dashboard password for this run: {ADMIN_TOKEN}\n"
@@ -1329,7 +1567,7 @@ async def lifespan(_app: FastAPI):
 
 
 # ================================================================== API ==
-app = FastAPI(title=f"{BOT_NAME} · 5-Minute BTC Up/Down Desk", version="6.0", lifespan=lifespan)
+app = FastAPI(title=f"{BOT_NAME} · 5-Minute BTC Up/Down Desk", version="9.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -1339,49 +1577,15 @@ def require_auth(token: str) -> None:
         raise HTTPException(status_code=401, detail="Wrong or missing admin token.")
 
 
-class ConfigUpdate(BaseModel):
-    # Unknown keys (the page may send extras like scalp_mode) are ignored by pydantic, not rejected.
-    stake_usd: Optional[float] = None
-    max_entry_price: Optional[float] = None
-    min_entry_price: Optional[float] = None
-    min_confidence: Optional[float] = None
-    take_profit: Optional[float] = None
-    stop_loss: Optional[float] = None
-    min_btc_move: Optional[float] = None
-    entry_min_sec: Optional[float] = None
-    entry_max_sec: Optional[float] = None
-    force_exit_sec: Optional[float] = None
-    fee_pct: Optional[float] = None
-    max_daily_loss: Optional[float] = None
-    max_live_stake: Optional[float] = None
-    max_stake_pct_balance: Optional[float] = None
-    max_trades_per_window: Optional[float] = None
-    reentry_cooldown_sec: Optional[float] = None
-    inval_buffer_pct: Optional[float] = None
-    inval_hold_sec: Optional[float] = None
-    min_hold_sec: Optional[float] = None
-    trail_pct: Optional[float] = None
-    hold_to_settle_price: Optional[float] = None
-    after_loss_cooldown_sec: Optional[float] = None
-    max_window_losses: Optional[float] = None
-    knife_pts: Optional[float] = None
-    knife_window_sec: Optional[float] = None
-    confirm_sec: Optional[float] = None
-    min_edge: Optional[float] = None
-    align_min_odds: Optional[float] = None
-    max_spread: Optional[float] = None
-    loss_streak_pause: Optional[float] = None
-    streak_pause_windows: Optional[float] = None
-    signal_source: Optional[str] = None
-    winston_veto: Optional[bool] = None
-    live_trading: Optional[bool] = None
-    paused: Optional[bool] = None
-    confirm_live: Optional[str] = None
+# Built FROM DEFAULT_CONFIG, so a setting can never exist in the bot but be rejected by POST /config.
+ConfigUpdate = create_model("ConfigUpdate", __base__=BaseModel,
+                            **{k: (Optional[Any], None) for k in DEFAULT_CONFIG}, confirm_live=(Optional[str], None))
 
 
 class ManualTrade(BaseModel):
     side: str
     stake_usd: Optional[float] = None
+    force: bool = False
 
 
 class LinkAccount(BaseModel):
@@ -1403,8 +1607,9 @@ def position_view() -> Optional[Dict[str, Any]]:
     view = dict(pos)
     view["current"] = q.get(k)
     view["held_sec"] = round(time.time() - pos["opened_at"], 1)
-    view["tp_price"] = round(min(0.99, pos["entry"] + cfg["take_profit"]), 2)
+    view["tp_price"] = round(min(cfg["max_tp_price"], 0.99, pos["entry"] + cfg["take_profit"]), 2)
     view["sl_price"] = round(max(0.01, pos["entry"] - cfg["stop_loss"]), 2)
+    view["hands_off"] = bool(pos.get("manual") and cfg["manual_hands_off"])
     if q.get(k) is not None:
         sell = fill_px(q, pos["side"], "sell")
         fee = pos["stake"] * pos["fee_pct"] / 100.0
@@ -1450,8 +1655,9 @@ def build_state(since: Optional[int] = None) -> Dict[str, Any]:
     up, dn = q.get("up"), q.get("down")
     tot = (up + dn) if up is not None and dn is not None else None
     n_win = st["win_trades"].get(ws, 0)
+    sk = streak_info(mode)
     return {
-        "name": BOT_NAME, "server_time": now, "server_time_ms": int(now * 1000), "mode": mode,
+        "name": BOT_NAME, "version": "9.0", "server_time": now, "server_time_ms": int(now * 1000), "mode": mode,
         "btc_price": btc, "btc_raw": st["btc"], "basis": round(st["basis"], 2), "window_start": ws, "window_end": ws + WINDOW,
         "window_start_ms": ws * 1000, "window_end_ms": (ws + WINDOW) * 1000, "seconds_left": round(left, 3),
         "window_open": open_price, "open_source": st["open_source"], "partial": st["partial"],
@@ -1465,7 +1671,10 @@ def build_state(since: Optional[int] = None) -> Dict[str, Any]:
                    "down_bid": q.get("down_bid"), "down_ask": q.get("down_ask"),
                    "norm_up": round(up / tot * 100, 1) if tot else None,
                    "norm_down": round(dn / tot * 100, 1) if tot else None},
-        "signal": st["signal"],
+        "odds_diag": {"ws_reason": st["ws_reason"], "ws_status": st["pm_status"], "subscribed": len(st["pm_sub"]),
+                      "books": len(st["books"]), "rejects_this_round": dict(st["ws_rej"]),
+                      "sources_this_round": dict(st["src_count"])},
+        "signal": st["signal"], "gates": st["gates"], "eval": st["eval"],
         "terry": {"enabled": bool(os.environ.get("TERRY_API_KEY", "").strip()), "status": st["terry_status"]},
         "polymarket": {"status": st["gamma_status"], "live": st["clob_status"], "ws": st["pm_status"]},
         "position": position_view(),
@@ -1478,13 +1687,15 @@ def build_state(since: Optional[int] = None) -> Dict[str, Any]:
         "history": [[p[0], p[1] + st["basis"]] for p in st["history"] if p[0] >= lo],
         "odds_history": [p for p in st["odds_hist"] if p[0] >= lo],
         "config": cfg, "config_version": cfg_meta["version"],
+        "schema": SCHEMA_JSON, "presets": PRESET_LIST, "preset_keys": PRESET_KEYS,
         "live": {"enabled": cfg["live_trading"], "ready": ok, "reason": why, "error": st["live_error"],
                  "pnl_today": round(live_pnl_today(), 2), "slug": live_slug(),
                  "loss_budget_left": round(loss_budget_left(), 2)},
         "balance": balance_view(),
         "risk": {"trades_this_window": n_win, "max_trades_per_window": cfg["max_trades_per_window"],
                  "cooldown_left": round(max(0.0, cfg["reentry_cooldown_sec"] - (now - st["last_exit_ts"])), 1),
-                 "loss_streak": st["loss_streak"], "pause_left": round(max(0.0, st["pause_until"] - now), 1)},
+                 "loss_streak": st["loss_streak"], "pause_left": round(max(0.0, st["pause_until"] - now), 1),
+                 "streak": sk, "last10": sk["last10"]},
         "logs": st["logs"][:30],
     }
 
@@ -1494,9 +1705,23 @@ async def index():
     return FileResponse(BASE_DIR / "index.html")
 
 
+@app.get("/export")
+async def export_data(x_admin_token: str = Header(default="")):
+    """One zip with the recorded ticks, trade events and saved state, for backtesting and review."""
+    require_auth(x_admin_token)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in (TICK_FILE, TICK_FILE.with_suffix(".jsonl.1"), EVENT_FILE, STATE_FILE):
+            if p.exists():
+                z.write(p, p.name)
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": "attachment; filename=winston-data.zip"})
+
+
 @app.get("/health")
 async def health():
-    return {"ok": True, "name": BOT_NAME, "feed": st["feed_source"], "pm_ws": st["pm_status"],
+    return {"ok": True, "name": BOT_NAME, "version": "9.0", "feed": st["feed_source"], "pm_ws": st["pm_status"],
+            "odds_source": (st["last_quote"] or {}).get("source"), "ws_reason": st["ws_reason"],
             "mode": "live" if cfg["live_trading"] else "paper"}
 
 
@@ -1504,6 +1729,46 @@ async def health():
 async def get_state(since: Optional[int] = None, x_admin_token: str = Header(default="")):
     require_auth(x_admin_token)
     return build_state(since)
+
+
+@app.get("/debug/alignment")
+async def debug_alignment(gamma: bool = True, x_admin_token: str = Header(default="")):
+    """One call that shows whether Winston's target / price / odds line up with Polymarket, and why not.
+    The dashboard shows the same data under the gear icon (Run alignment check)."""
+    require_auth(x_admin_token)
+    now = time.time()
+    ws = st["window_start"] or window_of(now)
+    slug = f"btc-updown-5m-{ws}"
+    q, t = st["last_quote"] or {}, st["terry"]
+    ptb = None
+    if t and terry_matches(t, WINDOW - (now - ws)):
+        try:
+            ptb = float(t["item"].get("price_to_beat"))
+        except (TypeError, ValueError):
+            ptb = None
+    adj = btc_adj()
+    tok = (st["gamma"].get(slug) or {}).get("tokens") or {}
+    out = {
+        "window": {"slug": slug, "seconds_left": round(WINDOW - (now - ws), 1)},
+        "target": {"used": st["window_open"], "source": st["open_source"], "terry_price_to_beat": ptb,
+                   "used_minus_terry": None if ptb is None or st["window_open"] is None else round(st["window_open"] - ptb, 2)},
+        "btc": {"coinbase_raw": st["btc"], "basis": round(st["basis"], 2), "shown_on_chart": adj,
+                "gap_usd": None if adj is None or st["window_open"] is None else round(adj - st["window_open"], 2),
+                "feed": st["feed_source"], "age": round(now - st["btc_ts"], 1) if st["btc_ts"] else None},
+        "odds": {"source": q.get("source"), "age": q.get("age"), "up": q.get("up"), "down": q.get("down"),
+                 "up_bid": q.get("up_bid"), "up_ask": q.get("up_ask"), "down_bid": q.get("down_bid"),
+                 "down_ask": q.get("down_ask"), "why_stream_not_used": st["ws_reason"],
+                 "stream_status": st["pm_status"], "seconds_since_stream_msg": round(now - st["pm_last_msg"], 1),
+                 "tokens_cached_for_window": bool(tok), "tokens_subscribed": len(st["pm_sub"]),
+                 "books_known": len(st["books"]), "book_rejects_this_round": dict(st["ws_rej"]),
+                 "sources_this_round": dict(st["src_count"])},
+        "statuses": {"gamma": st["gamma_status"], "clob_rest": st["clob_status"], "terry": st["terry_status"]},
+        "note": ("If target.source is not 'terrycalls price-to-beat', the target is Coinbase's price at the round "
+                 "open, which can differ from Polymarket's own target by tens of dollars."),
+    }
+    if gamma:
+        out["gamma_probe"] = await asyncio.to_thread(probe_gamma, slug)
+    return out
 
 
 @app.post("/config")
@@ -1571,6 +1836,18 @@ async def manual_trade(req: ManualTrade, x_admin_token: str = Header(default="")
         raise HTTPException(status_code=400, detail="No live price yet. Try again in a moment.")
     if cfg["live_trading"] and q["source"] == "estimated":
         raise HTTPException(status_code=400, detail="No real market price available, so live orders are blocked.")
+    if not req.force:  # warn (409) instead of silently allowing a trade the gates would have refused
+        ask, warns = fill_px(q, side, "buy"), []
+        if ask > cfg["max_entry_price"]:
+            warns.append(f"{side} costs {round(ask * 100)}%, above your max entry price of "
+                         f"{round(cfg['max_entry_price'] * 100)}%.")
+        if ask + cfg["take_profit"] > cfg["max_tp_price"]:
+            warns.append(f"At {round(ask * 100)}% the +{round(cfg['take_profit'] * 100)} pt take-profit can't be reached "
+                         f"(sell target is capped at {round(cfg['max_tp_price'] * 100)}%).")
+        if q["source"] == "estimated":
+            warns.append("This price is an ESTIMATE, not a real market price.")
+        if warns:
+            raise HTTPException(status_code=409, detail=" ".join(warns))
     try:
         pos = await open_position(side, q, manual=True, confidence=None, move_pct=st["last_move"],
                                   stake=req.stake_usd, why="You told me to buy this one.")
