@@ -189,6 +189,16 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 @keyframes splashWord{0%{opacity:0;transform:scale(.96);filter:blur(6px)}30%{opacity:1;transform:none;filter:none}62%{opacity:1}72%{opacity:.55}80%{opacity:1}100%{opacity:1}}
 @keyframes splashSun{from{transform:translateY(40px) scale(.8);opacity:0}to{transform:none;opacity:.5}}
 @media (prefers-reduced-motion:reduce){.vibe .grid,[data-theme=vice] .vhs{animation:none}}
+
+.pnl{display:flex;justify-content:space-between;align-items:center;gap:14px;margin:0 0 12px;padding:14px 18px;border-radius:14px;border:1px solid var(--ln2);background:linear-gradient(135deg,var(--pn),var(--pn2))}
+.pnl small{display:block;color:var(--mu);font-size:12px;font-weight:600}
+.pnl b{display:block;font:800 clamp(30px,8vw,46px)/1.05 var(--mono);letter-spacing:-.02em}
+.pnl span{display:block;color:var(--mu);font-size:12px;margin-top:3px}
+.pnl .pr{text-align:right}.pnl .pr b{font-size:clamp(20px,5vw,28px)}
+.pnl.up b{color:var(--up)}.pnl.dn b{color:var(--dn)}.pnl.up{border-color:#2ef2d055;box-shadow:0 0 24px #2ef2d01f}.pnl.dn{border-color:#ff3d9a55}
+.svrow{gap:8px;margin:0 0 12px;flex-wrap:wrap}.svrow input{flex:1;min-width:180px;background:var(--pn2);border:1px solid var(--ln2);border-radius:9px;padding:9px 12px;color:var(--tx);font:600 14px var(--ui)}
+.pre .del{float:right;font:700 11px var(--ui);color:var(--dn);border:1px solid var(--dn);border-radius:99px;padding:2px 8px;margin-left:6px}
+[data-theme=vice] .pnl{border-color:var(--ln2);box-shadow:0 0 30px #ff3d9a1f}[data-theme=vice] .pnl b{text-shadow:0 0 18px currentColor}
 </style></head><body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
@@ -222,6 +232,7 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 <button class="btn ico" id="themeBtn" title="Switch look" aria-label="Switch look"><svg class="ic"><use href="#i-theme"/></svg></button>
 <button class="btn ico" id="gear" title="Connection settings" aria-label="Connection settings"><svg class="ic"><use href="#i-gear"/></svg></button>
 </header>
+<div class="pnl" id="pnl" aria-live="polite"><div class="pl"><small>Winston is</small><b id="pnlBig">Up $0</b><span id="pnlSub"></span></div><div class="pr"><small>Today</small><b id="pnlDay">$0</b></div></div>
 <div class="strip" id="strip"></div>
 <div class="banner" id="banner">Live mode is on. Orders use real money on your Polymarket account.</div>
 <div class="m">
@@ -246,6 +257,7 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 <div class="pane on" id="p_ctl">
 <div class="mu" style="font-size:12px">Presets set every control at once. The highlighted one matches your current settings.</div>
 <div class="pre" id="pre"></div>
+<div class="row svrow"><input id="svName" maxlength="24" placeholder="Name this setup (e.g. Aggressive)" autocomplete="off"><button class="btn" id="svPre">Save current settings</button></div>
 <div class="row"><button class="btn" id="pause">Pause</button><button class="btn" id="veto">Veto</button><button class="btn" id="scalpBtn">Fixed target</button><span class="mu" style="font-size:12px" id="liveInfo"></span></div>
 <div class="seg" id="seg"><button data-src="smart">Smart</button><button data-src="terrycalls">Terry only</button><button data-src="momentum">Momentum</button></div>
 <h3 style="margin-top:8px">Entry checklist <span class="mu" style="font-weight:500">(every line must pass before Winston buys)</span></h3><div class="gate" id="gate"></div>
@@ -440,7 +452,11 @@ function buildSl(s){
   const n=$("n_"+k),lab=$("v_"+k);
   r.oninput=()=>{activeSl=k;n.value=r.value;lab.textContent=fmtV(c.fmt,r.value,c.step)};r.onchange=()=>sendCfg(k,+r.value);
   n.onfocus=()=>activeSl=k;n.onchange=()=>{const v=+n.value;if(n.value===""||isNaN(v))return;r.value=v;lab.textContent=fmtV(c.fmt,v,c.step);sendCfg(k,v)}}
- $("pre").innerHTML=(s.presets||[]).map(p=>`<button data-p="${esc(p.id)}" data-tip="${esc(p.blurb)}">${esc(p.label)}<small>${esc(p.blurb)}</small></button>`).join("");
+ $("pre").innerHTML=(s.presets||[]).map(p=>`<button data-p="${esc(p.id)}" data-tip="${esc(p.blurb)}">${esc(p.label)}${p.custom?`<span class="del" data-del="${esc(p.id)}" role="button" aria-label="Delete ${esc(p.label)}">Delete</span>`:""}<small>${esc(p.blurb)}</small></button>`).join("");
+ document.querySelectorAll("#pre .del").forEach(d=>d.onclick=async e=>{e.stopPropagation();if(!confirm("Delete this saved preset?"))return;
+  try{await post("/presets/delete",{id:d.dataset.del});toast("Preset deleted");built=false;tick()}catch(x){toast(x.message,true)}});
+ $("svPre").onclick=async()=>{const n=$("svName").value.trim();if(!n){toast("Type a name for the preset first",true);return}
+  try{await post("/presets/save",{name:n});$("svName").value="";toast("Saved \""+n+"\"");built=false;tick()}catch(x){toast(x.message,true)}};
  document.querySelectorAll("#pre button").forEach(b=>b.onclick=async()=>{
   const p=(S.presets||[]).find(x=>x.id===b.dataset.p);if(!p)return;
   if(S.config.live_trading&&!confirm("LIVE mode is on. Apply the "+p.label+" preset with real money?"))return;
@@ -552,6 +568,10 @@ function render(s){
  $("ledger").innerHTML=s.recent_trades.slice(0,30).map((t,i)=>`<tr data-i="${i}"><td>${clock(t.closed_at)}</td><td><span class="tag ${t.mode}">${t.mode.toUpperCase()}</span></td><td><span class="side ${t.side}">${t.side}</span></td><td>${pct(t.entry)} → ${pct(t.exit)}</td><td>${esc(t.reason)}</td><td style="text-align:right" class="${cls(t.pnl)}"><b>${usd(t.pnl)}</b></td></tr>`).join("");
  document.querySelectorAll("#ledger tr").forEach(tr=>tr.onclick=()=>openTrade(S.recent_trades[+tr.dataset.i]));
  trackLean(s);const k=streaks(s),b=s.scoreboard;
+ {const t=b.pnl_total,rd=Math.round(Math.abs(t)),d=b.pnl_today,pe=$("pnl");pe.className="pnl "+(t>0.004?"up":t<-0.004?"dn":"fl");
+  $("pnlBig").textContent=(t>0.004?"Up $":t<-0.004?"Down $":"Even $")+(t<-0.004||t>0.004?rd.toLocaleString():"0");
+  $("pnlSub").textContent=(t<0?"-":"")+"$"+Math.abs(t).toFixed(2)+" across "+b.trades+" trade"+(b.trades===1?"":"s")+(b.trades?" · "+b.win_rate+"% won":"")+" · "+(s.config.live_trading?"live":"paper");
+  $("pnlDay").textContent=(d<0?"-":d>0?"+":"")+"$"+Math.round(Math.abs(d)).toLocaleString()}
  const sp=s.prices||{},rk=s.risk||{};$("strip").innerHTML=[["Feed",s.feed.source+(s.feed.age!=null?" · "+s.feed.age+"s":"")],["Odds",(sp.source||"none")+(sp.age!=null?" · "+sp.age+"s":"")],["Terry",s.terry.enabled?s.terry.status:"off"],["Today",usd(b.pnl_today)],["Win rate",b.trades?b.win_rate+"%":"–"],["Losses in a row",rk.loss_streak!=null?rk.loss_streak:"–"]].map(([a,v])=>`<span><i>${a}</i><b>${esc(v)}</b></span>`).join("")+(rk.pause_left>0?`<span class="warnp"><i>Standing down</i><b>${Math.round(rk.pause_left)}s</b></span>`:"");
  const nt=s.recent_trades[0];
  if(nt){if(lastClosed!==null&&nt.closed_at!==lastClosed)party(nt.pnl>=0);lastClosed=nt.closed_at}else if(lastClosed===null)lastClosed=0;

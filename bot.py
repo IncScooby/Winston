@@ -312,7 +312,7 @@ st: Dict[str, Any] = {
     "ticks": deque(maxlen=600), "history": [], "odds_hist": [],
     "window_start": None, "window_open": None, "open_source": "", "partial": False,
     "win_trades": {}, "win_losses": {}, "side_block": {}, "last_exit_loss": False, "basis": 0.0,
-    "loss_streak": 0, "pause_until": 0.0, "tick_buf": [], "rounds": [], "cfg_backups": [], "round_terry": None, "round_mom": None,
+    "loss_streak": 0, "pause_until": 0.0, "tick_buf": [], "rounds": [], "cfg_backups": [], "my_presets": [], "round_terry": None, "round_mom": None,
     "mid_hist": deque(maxlen=400), "gates": [], "eval": {}, "side_since": {"side": None, "since": 0.0}, "last_exit_ts": 0.0, "entry_block_until": 0.0,
     "terry": None, "terry_status": "starting", "terry_key": None,
     "gamma": {}, "gamma_status": "starting", "clob": None, "clob_status": "starting",
@@ -515,7 +515,7 @@ def save_state() -> None:
             bk.append({"ts": int(time.time()), "config": cur})
             del bk[:-10]
         payload = {"schema": SCHEMA, "trades": st["trades"][-2000:], "config": cur,
-                   "rounds": st.get("rounds", [])[-200:], "cfg_backups": bk}
+                   "rounds": st.get("rounds", [])[-200:], "cfg_backups": bk, "my_presets": st.get("my_presets", [])}
         tmp = STATE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload))
         tmp.replace(STATE_FILE)
@@ -530,6 +530,7 @@ def load_state() -> None:
             st["trades"] = list(data.get("trades", []))[-2000:]
             st["rounds"] = list(data.get("rounds", []))[-200:]
             st["cfg_backups"] = list(data.get("cfg_backups", []))[-10:]
+            st["my_presets"] = [p for p in data.get("my_presets", []) if isinstance(p, dict) and p.get("values")][:30]
             # Saved settings are NEVER reset by an update (that is what used to stop trading after each release).
             # Settings added in a newer version simply start at their default.
             for k, v in (data.get("config") or {}).items():
@@ -1731,7 +1732,7 @@ def build_state(since: Optional[int] = None) -> Dict[str, Any]:
         "history": [[p[0], p[1] + st["basis"]] for p in st["history"] if p[0] >= lo],
         "odds_history": [p for p in st["odds_hist"] if p[0] >= lo],
         "config": cfg, "config_version": cfg_meta["version"],
-        "schema": SCHEMA_JSON, "presets": PRESET_LIST, "preset_keys": PRESET_KEYS,
+        "schema": SCHEMA_JSON, "presets": PRESET_LIST + [{**p, "custom": True} for p in st["my_presets"]], "preset_keys": PRESET_KEYS,
         "live": {"enabled": cfg["live_trading"], "ready": ok, "reason": why, "error": st["live_error"],
                  "pnl_today": round(live_pnl_today(), 2), "slug": live_slug(),
                  "loss_budget_left": round(loss_budget_left(), 2)},
@@ -1850,6 +1851,41 @@ async def update_config(update: ConfigUpdate, x_admin_token: str = Header(defaul
     log_event("config", changed=data)
     return {"status": "success", "config": cfg, "config_version": cfg_meta["version"],
             "live_trading": cfg["live_trading"]}
+
+
+class PresetSave(BaseModel):
+    name: str
+
+
+class PresetDelete(BaseModel):
+    id: str
+
+
+@app.post("/presets/save")
+async def save_preset(body: PresetSave, x_admin_token: str = Header(default="")):
+    require_auth(x_admin_token)
+    name = " ".join(body.name.split())[:24]
+    if not name:
+        raise HTTPException(status_code=400, detail="Give the preset a name first.")
+    keys = list(PRESET_KEYS) + ["stake_usd"]
+    values = {k: cfg[k] for k in keys if k in cfg}
+    pid = "my-" + "".join(ch for ch in name.lower() if ch.isalnum())[:16]
+    lst = [p for p in st["my_presets"] if p["id"] != pid]  # same name = overwrite
+    if len(lst) >= 30:
+        raise HTTPException(status_code=400, detail="You have 30 saved presets. Delete one first.")
+    lst.append({"id": pid, "label": name, "blurb": "Saved by you. Includes your stake.", "values": values})
+    st["my_presets"] = lst
+    save_state()
+    add_log(f"Saved preset '{name}'.")
+    return {"status": "success", "id": pid}
+
+
+@app.post("/presets/delete")
+async def delete_preset(body: PresetDelete, x_admin_token: str = Header(default="")):
+    require_auth(x_admin_token)
+    st["my_presets"] = [p for p in st["my_presets"] if p["id"] != body.id]
+    save_state()
+    return {"status": "success"}
 
 
 @app.post("/cashout")
