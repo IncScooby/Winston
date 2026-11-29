@@ -131,6 +131,12 @@ def win_probability(edge_move_pct: float, sigma_pct: float, conf: Optional[float
 
 
 # ------------------------------------------------------------------ entry ----
+def _ceil(x: float) -> int:
+    """Round UP to a whole number, ignoring float noise (0.07 * 100 is 7.000000000000001)."""
+    import math
+    return math.ceil(round(x, 6))
+
+
 def evaluate_entry(cfg: Dict[str, Any], c: Dict[str, Any]):
     """Every entry rule as a named gate. A trade needs ALL gates green.
     Returns (side, p_win, edge, gates, info). `gates` is also what the dashboard renders."""
@@ -140,8 +146,14 @@ def evaluate_entry(cfg: Dict[str, Any], c: Dict[str, Any]):
     left = WINDOW - elapsed
     G: List[Dict[str, Any]] = []
 
-    def gate(key: str, label: str, ok: bool, note: str = "") -> None:
-        G.append({"key": key, "label": label, "ok": bool(ok), "note": note})
+    def gate(key: str, label: str, ok: bool, note: str = "", fix: Optional[Dict[str, Any]] = None) -> None:
+        g = {"key": key, "label": label, "ok": bool(ok), "note": note}
+        if fix and not ok:  # the smallest setting change that would have let this gate pass right now
+            g["fix"] = fix
+        G.append(g)
+
+    def lower(k: str, v: float, text: str) -> Dict[str, Any]:
+        return {"set": {k: v}, "text": text}
 
     n, losses, lost = c["n_trades"], c["n_losses"], c["side_blocked"]
     cd = cfg["after_loss_cooldown_sec"] if c["last_exit_loss"] else cfg["reentry_cooldown_sec"]
@@ -159,43 +171,52 @@ def evaluate_entry(cfg: Dict[str, Any], c: Dict[str, Any]):
         elif lost and side not in lost and not opt(cfg, "allow_flip"):
             block = f"already lost this round; flipping to {side} is off (setting: flip after a loss)"
     gate("allowed", "Free to trade", not block, block)
+    wfix = (lower("entry_min_sec", int(elapsed), f"Start entering at {int(elapsed)}s") if elapsed < cfg["entry_min_sec"]
+            else lower("entry_max_sec", min(299, int(elapsed) + 1), f"Keep entering until {min(299, int(elapsed) + 1)}s"))
     gate("window", f"Entry window {cfg['entry_min_sec']}-{cfg['entry_max_sec']}s (now {elapsed:.0f}s)",
-         cfg["entry_min_sec"] <= elapsed <= cfg["entry_max_sec"])
+         cfg["entry_min_sec"] <= elapsed <= cfg["entry_max_sec"], "", wfix)
     ok_sig = side is not None and conf is not None and conf >= cfg["min_confidence"]
     gate("signal", f"Signal {side or '-'} {'' if conf is None else f'{conf:.0f}%'} (needs {cfg['min_confidence']:.0f}%)",
-         ok_sig, "" if ok_sig else sig.get("detail", ""))
+         ok_sig, "" if ok_sig else sig.get("detail", ""),
+         lower("min_confidence", float(int(conf)), f"Lower min confidence to {int(conf)}%") if side and conf is not None else None)
     if side is None or conf is None:
         return None, None, None, G, {}
 
     k = side.lower()
     edge_move = move if side == "UP" else -move
     gate("gap", f"BTC {edge_move:+.3f}% on {side}'s side (needs {cfg['min_btc_move']:.3f}%)",
-         edge_move >= cfg["min_btc_move"] or (terry and not cfg["winston_veto"]))
+         edge_move >= cfg["min_btc_move"] or (terry and not cfg["winston_veto"]), "",
+         lower("min_btc_move", max(0.0, int(edge_move * 1000) / 1000), f"Lower min BTC move to {max(0.0, int(edge_move * 1000) / 1000):.3f}%"))
 
     prices = c["prices"]
     slope_ok = len(prices) < 9 or (prices[-1] - prices[-9]) * (1 if side == "UP" else -1) >= 0
     gate("confirm", f"Held {c['side_held']:.0f}s of {cfg['confirm_sec']:.0f}s, last 8s slope "
-                    f"{'with' if slope_ok else 'AGAINST'} {side}", c["side_held"] >= cfg["confirm_sec"] and slope_ok)
+                    f"{'with' if slope_ok else 'AGAINST'} {side}", c["side_held"] >= cfg["confirm_sec"] and slope_ok, "",
+         lower("confirm_sec", float(int(c["side_held"] * 2) / 2), f"Confirm for only {int(c['side_held'] * 2) / 2:.1f}s") if slope_ok else None)
 
     crosses = target_crosses(prices, c["target"], int(cfg["chop_lookback_sec"]))
     gate("chop", f"Crossed the target {crosses}x in {cfg['chop_lookback_sec']:.0f}s (max {int(cfg['max_chop_crosses'])})",
-         crosses <= cfg["max_chop_crosses"])
+         crosses <= cfg["max_chop_crosses"], "", lower("max_chop_crosses", crosses, f"Allow {crosses} target crosses"))
 
     mid, ask, bid = q[k], fill_px(q, side, "buy"), fill_px(q, side, "sell")
     spread = (ask - bid) if q.get(k + "_ask") and q.get(k + "_bid") else None
     gate("odds", f"Market agrees: {side} at {round(mid * 100)}% (needs {round(cfg['align_min_odds'] * 100)}%+)",
-         mid >= cfg["align_min_odds"])
+         mid >= cfg["align_min_odds"], "",
+         lower("align_min_odds", max(0.3, int(mid * 1000) / 1000), f"Accept odds down to {max(0.3, int(mid * 1000) / 1000) * 100:.1f}%"))
     gate("price", f"Entry price {round(ask * 100)}% inside {round(cfg['min_entry_price'] * 100)}-"
-                  f"{round(cfg['max_entry_price'] * 100)}%", cfg["min_entry_price"] <= ask <= cfg["max_entry_price"])
+                  f"{round(cfg['max_entry_price'] * 100)}%", cfg["min_entry_price"] <= ask <= cfg["max_entry_price"], "",
+         lower("max_entry_price", min(1.0, _ceil(ask * 100) / 100), f"Allow paying up to {min(1.0, _ceil(ask * 100) / 100) * 100:.0f}%")
+         if ask > cfg["max_entry_price"] else lower("min_entry_price", int(ask * 100) / 100, f"Allow prices down to {int(ask * 100)}%"))
     cap = opt(cfg, "max_tp_price")
     need = ask + cfg["take_profit"]
     gate("room", f"Room to profit: {round(ask * 100)}% + {round(cfg['take_profit'] * 100)} pts = {round(need * 100)}% "
-                 f"(sell target can't pass {round(cap * 100)}%)", need <= cap + 1e-9)
+                 f"(sell target can't pass {round(cap * 100)}%)", need <= cap + 1e-9, "", lower("max_tp_price", min(0.995, _ceil(need * 100) / 100), "Let the sell target go higher"))
     gate("spread", "Spread " + ("n/a" if spread is None else f"{spread * 100:.0f} pts") + f" (max {cfg['max_spread'] * 100:.0f})",
-         spread is None or spread <= cfg["max_spread"])
+         spread is None or spread <= cfg["max_spread"], "",
+         lower("max_spread", _ceil((spread or 0) * 100) / 100, f"Allow a {_ceil((spread or 0) * 100):.0f} pt spread"))
     drop = c["odds_drop"].get(side, 0.0)
     gate("knife", f"{side} moved {-drop * 100:+.0f} pts in {cfg['knife_window_sec']:.0f}s (max drop {cfg['knife_pts'] * 100:.0f})",
-         drop < cfg["knife_pts"])
+         drop < cfg["knife_pts"], "", lower("knife_pts", min(0.5, int(round(drop * 100, 6)) + 1 / 100), f"Allow a {int(round(drop * 100, 6)) + 1} pt drop"))
 
     sigma = sigma_rem_pct(prices, left, int(cfg["vol_lookback_sec"]), c["est_vol_pct"])
     p, p_model = win_probability(edge_move, sigma, conf, terry, cfg["terry_weight"])
@@ -204,7 +225,10 @@ def evaluate_entry(cfg: Dict[str, Any], c: Dict[str, Any]):
     gate("edge", f"Win chance {p * 100:.0f}% vs cost {cost * 100:.0f}% = {edge * 100:+.1f} pts "
                  f"(needs +{cfg['min_edge'] * 100:.0f} and {cfg['min_win_prob'] * 100:.0f}%+)",
          edge >= cfg["min_edge"] and p >= cfg["min_win_prob"],
-         f"model {p_model * 100:.0f}%" + (f", Terry {conf:.0f}%" if terry else ""))
+         f"model {p_model * 100:.0f}%" + (f", Terry {conf:.0f}%" if terry else ""),
+         {"set": {**({"min_edge": max(0.0, int(edge * 100) / 100)} if edge < cfg["min_edge"] else {}),
+                  **({"min_win_prob": max(0.0, int(p * 100) / 100)} if p < cfg["min_win_prob"] else {})},
+          "text": "Accept this win chance / edge"})
     if c["live"]:
         gate("real", "Real market price (live)", q["source"] != "estimated")
 

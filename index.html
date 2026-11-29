@@ -199,6 +199,15 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 .svrow{gap:8px;margin:0 0 12px;flex-wrap:wrap}.svrow input{flex:1;min-width:180px;background:var(--pn2);border:1px solid var(--ln2);border-radius:9px;padding:9px 12px;color:var(--tx);font:600 14px var(--ui)}
 .pre .del{float:right;font:700 11px var(--ui);color:var(--dn);border:1px solid var(--dn);border-radius:99px;padding:2px 8px;margin-left:6px}
 [data-theme=vice] .pnl{border-color:var(--ln2);box-shadow:0 0 30px #ff3d9a1f}[data-theme=vice] .pnl b{text-shadow:0 0 18px currentColor}
+
+.why{position:absolute;left:8px;right:8px;bottom:8px;z-index:6;max-height:70%;overflow:auto;padding:12px 14px;border-radius:12px;border:1px solid var(--ln2);background:rgba(13,20,32,.96);box-shadow:0 10px 30px #0009;font-size:13px}
+.why[hidden]{display:none}.why p{margin:6px 0}.why .okk{color:var(--up);font-weight:700}
+.why .wh{display:flex;justify-content:space-between;align-items:center;gap:10px}.why .wh b{font-size:14px}
+.why .x{background:none;border:1px solid var(--ln2);border-radius:99px;color:var(--mu);padding:3px 11px;font:600 12px var(--ui)}
+.why .gb{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--ln)}
+.why .gb small{display:block;color:var(--mu);margin-top:2px}.why .gb .btn{flex:none;padding:6px 10px;font-size:12px;border-color:var(--am);color:var(--am)}
+.why .mu{display:block;margin-top:6px}
+[data-theme=vice] .why{background:rgba(24,8,44,.97);border-color:var(--hot);box-shadow:0 0 26px #ff3d9a44}
 </style></head><body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
@@ -239,7 +248,8 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 <div class="card chartc">
 <div class="row sp"><h3 style="margin:0">BTC vs price to beat</h3><div class="row"><div class="tg" id="mode"><button data-m="glide" class="on">Line</button><button data-m="candle">Candles</button></div><div class="tg" id="zoom"><button data-z="300" class="on">5m</button><button data-z="120">2m</button><button data-z="60">1m</button><button data-z="30">30s</button></div><select id="ci" class="btn" aria-label="Candle size"><option value="0" selected>Auto</option><option value="1">1s</option><option value="2">2s</option><option value="5">5s</option><option value="10">10s</option><option value="15">15s</option><option value="30">30s</option></select></div></div>
 <div class="chips"><span class="chip t" id="chT">Target –</span><span class="chip" id="chB">BTC –</span><span class="chip" id="chG">Gap –</span><span class="chip" id="chW">–</span><span class="chip" id="chS">Slope –</span></div>
-<div class="cvw" id="cvw"><canvas id="cv"></canvas><button class="live" id="liveBtn">Back to live</button></div>
+<div class="cvw" id="cvw"><canvas id="cv"></canvas><button class="live" id="liveBtn">Back to live</button><div class="why" id="why" hidden></div></div>
+<div class="hint" id="whyHint">Tap or click anywhere on the chart to see what Winston decided at that second.</div>
 <div class="hint" style="margin-top:8px">The shaded band is where Winston may enter. Ctrl or Shift + scroll over the chart to zoom.</div>
 </div>
 <div class="deck">
@@ -300,6 +310,23 @@ function roll(el,to,fmt,ms){ms=ms||450;if(to==null||isNaN(to)){el.textContent=fm
  if(el._v===to)return;const from=el._v==null?to:el._v;el._v=to;cancelAnimationFrame(el._r);const t0=performance.now();
  const step=t=>{const k=Math.min(1,(t-t0)/ms),e=1-Math.pow(1-k,3);el.textContent=fmt(from+(to-from)*e);if(k<1)el._r=requestAnimationFrame(step)};el._r=requestAnimationFrame(step)}
 function toast(m,err){const t=$("toast");t.textContent=m;t.className=err?"err":"";t.style.display="block";clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display="none",4000)}
+
+async function whyAt(cx_){if(!GX||!S||!S.window_start)return;const r=cv.getBoundingClientRect(),f=((cx_-r.left)*GX.d-GX.l)/GX.pw;if(f<0||f>1)return;
+ const tt=Math.floor(GX.t0+f*(GX.t1-GX.t0));WHYT=tt;const box=$("why");box.hidden=false;box.innerHTML='<div class="wh"><b>Looking...</b></div>';
+ const sc=Math.max(0,tt-S.window_start),clock=Math.floor(sc/60)+":"+String(sc%60).padStart(2,"0");
+ let d;try{d=await api("/why?t="+tt)}catch(e){box.innerHTML='<div class="wh"><b>'+clock+'</b><button class="x" id="whyX">Close</button></div><p>'+esc(e.message)+'</p>';$("whyX").onclick=closeWhy;return}
+ if(!d.found){box.innerHTML='<div class="wh"><b>'+clock+' into the round</b><button class="x" id="whyX">Close</button></div><p>'+esc(d.note)+'</p>';$("whyX").onclick=closeWhy;return}
+ const x=d.decision;let h='<div class="wh"><b>'+clock+' into the round</b><button class="x" id="whyX">Close</button></div>';
+ if(x.bought)h+='<p class="okk">'+esc(x.bought)+'. Every gate passed.</p>';
+ else if(x.ok)h+='<p class="okk">Every gate passed here.</p>';
+ else{h+='<p>Winston did not buy'+(x.side?" "+x.side:"")+(x.p!=null?" (win chance "+Math.round(x.p*100)+"%)":"")+'. It was blocked by:</p>';
+  x.gates.forEach((g,i)=>{h+='<div class="gb"><div>'+esc(g.label)+(g.note?'<small>'+esc(g.note)+'</small>':"")+'</div>'+(g.fix?'<button class="btn" data-i="'+i+'">'+esc(g.fix.text)+'</button>':"")+'</div>'});
+  h+='<small class="mu">Each button changes only that one setting, by the smallest amount that would have let this second through. Check it against your trades before you rely on it.</small>'}
+ box.innerHTML=h;$("whyX").onclick=closeWhy;
+ box.querySelectorAll("button[data-i]").forEach(b=>b.onclick=async()=>{const g=x.gates[+b.dataset.i];
+  if(S.config.live_trading&&!confirm("LIVE mode is on. Change this setting?"))return;
+  try{const rr=await post("/config",g.fix.set);CV=Math.max(CV,rr.config_version||0);toast("Setting changed: "+g.fix.text);built=false;tick();closeWhy()}catch(e){toast(e.message,true)}})}
+function closeWhy(){WHYT=0;$("why").hidden=true}
 async function api(path,body){
  const o={headers:{"X-Admin-Token":TOKEN,"Content-Type":"application/json"},cache:"no-store"};
  if(body!==undefined){o.method="POST";o.body=JSON.stringify(body)}
@@ -318,7 +345,7 @@ const noEmoji=s=>String(s==null?"":s).replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{2
 const cv=$("cv"),cx=cv.getContext("2d");
 const CL={up:"#3ddc97",dn:"#ff6b6b",am:"#f2b84b",sk:"#6aa8ff",mu:"#8b97ab",tx:"#e8e6df",bg:"#0b1018"};
 const MONO='"JetBrains Mono",ui-monospace,monospace';
-let CM="glide",CI=0,ZOOM=300,PAN=0,H=[],OH=[],LV=[],tail=null,tailTo=null,rng=null,rngWs=null,MX=null,MY=null,lastF=performance.now(),sockT=0;
+let GX=null,WHYT=0,CM="glide",CI=0,ZOOM=300,PAN=0,H=[],OH=[],LV=[],tail=null,tailTo=null,rng=null,rngWs=null,MX=null,MY=null,lastF=performance.now(),sockT=0;
 function sizeCv(){const r=cv.getBoundingClientRect(),d=Math.min(devicePixelRatio||1,2);if(cv.width!==Math.round(r.width*d)||cv.height!==Math.round(r.height*d)){cv.width=Math.round(r.width*d);cv.height=Math.round(r.height*d)}return d}
 function nearest(pts,t){let v=pts.length?pts[0].v:0;for(const p of pts){if(p.t<=t)v=p.v;else break}return v}
 /* Fritsch-Carlson tangents: smooth like Polymarket's line, never overshoots the data */
@@ -352,7 +379,7 @@ function draw(){
  const up=o*(1+mv/100),dn=o*(1-mv/100);if(ZOOM>=300&&mv>0){lo=Math.min(lo,dn);hi=Math.max(hi,up)}
  const pad=Math.max((hi-lo)*.16,o*.00012);lo-=pad;hi+=pad;
  if(!rng||rngWs!==ws){rng={lo,hi};rngWs=ws}else{rng.lo+=(lo-rng.lo)*k2;rng.hi+=(hi-rng.hi)*k2}
- const P={l:10*d,r:96*d,t:14*d,b:24*d},av=Hh-P.t-P.b,ph=av*.72,ot=P.t+ph+14*d,oh=av-ph-14*d,pw=W-P.l-P.r,X=t=>P.l+(t-t0)/(t1-t0)*pw,Y=v=>P.t+(rng.hi-v)/(rng.hi-rng.lo)*ph;
+ const P={l:10*d,r:96*d,t:14*d,b:24*d},av=Hh-P.t-P.b,ph=av*.72,ot=P.t+ph+14*d,oh=av-ph-14*d,pw=W-P.l-P.r,X=t=>P.l+(t-t0)/(t1-t0)*pw,Y=v=>P.t+(rng.hi-v)/(rng.hi-rng.lo)*ph;GX={l:P.l,pw,t0,t1,d};
  cx.clearRect(0,0,W,Hh);cx.font=(10*d)+"px "+MONO;cx.textBaseline="middle";
  /* entry window band: where the bot is allowed to open a trade */
  const bx0=Math.max(P.l,X(ws+cf.entry_min_sec)),bx1=Math.min(P.l+pw,X(ws+cf.entry_max_sec));
@@ -405,6 +432,7 @@ function draw(){
   TG.push([YO(lv),col,"Up "+lv.toFixed(0)+"% Down "+(100-lv).toFixed(0)+"%",1])}
  /* axis tags, nudged apart so they never overlap */
  let py=-1e9;TG.filter(t=>t[3]||(t[0]>=P.t-2&&t[0]<=P.t+ph+2)).sort((a,b)=>a[0]-b[0]).forEach(t=>{if(!t[3])t[0]=Math.max(t[0],py+16*d);py=t[0];cx.fillStyle=t[1];cx.beginPath();cx.roundRect?cx.roundRect(P.l+pw+3*d,t[0]-7.5*d,90*d,15*d,4*d):cx.rect(P.l+pw+3*d,t[0]-7.5*d,90*d,15*d);cx.fill();cx.fillStyle=CL.bg;cx.textAlign="center";cx.font="700 "+(9.5*d)+"px "+MONO;cx.fillText(t[2],P.l+pw+48*d,t[0])});
+ if(WHYT&&WHYT>=t0&&WHYT<=t1){cx.save();cx.setLineDash([4*d,4*d]);cx.strokeStyle="#ffc46b";cx.lineWidth=1.5*d;cx.beginPath();cx.moveTo(X(WHYT),P.t);cx.lineTo(X(WHYT),ot+oh);cx.stroke();cx.restore()}
  if(MX!=null){const mx=MX*d,my=MY*d;if(mx>P.l&&mx<P.l+pw&&my>P.t&&my<ot+oh){cx.strokeStyle="rgba(232,230,223,.4)";cx.lineWidth=d;cx.setLineDash([3*d,3*d]);cx.beginPath();cx.moveTo(mx,P.t);cx.lineTo(mx,ot+oh);if(my<P.t+ph){cx.moveTo(P.l,my);cx.lineTo(P.l+pw,my)}cx.stroke();cx.setLineDash([]);
   const tt=t0+(mx-P.l)/pw*(t1-t0),vv=nearest(pts,tt),ov=nearest(OH,tt),sc=Math.max(0,Math.floor(tt-ws)),tx=Math.floor(sc/60)+":"+String(sc%60).padStart(2,"0")+"   BTC "+money(vv)+"  ("+usd(vv-o)+" vs target)"+(OH.length?"   Up "+Math.round(ov)+"%":"");
   cx.font="600 "+(11*d)+"px "+MONO;cx.textAlign="left";const w=cx.measureText(tx).width+18*d;cx.fillStyle="rgba(11,16,24,.92)";cx.fillRect(P.l+6*d,P.t+20*d,w,22*d);cx.fillStyle=CL.tx;cx.fillText(tx,P.l+15*d,P.t+31*d)}}
@@ -417,14 +445,14 @@ document.querySelectorAll("#zoom button").forEach(b=>b.onclick=()=>setZoom(ZS.in
 cv.addEventListener("wheel",e=>{if(!e.ctrlKey&&!e.shiftKey)return;e.preventDefault();setZoom(ZI+(e.deltaY<0?1:-1))},{passive:false});
 const PT=new Map();let g0=null,gz=null,tapT=0;
 function cvPos(e){const r=cv.getBoundingClientRect();MX=e.clientX-r.left;MY=e.clientY-r.top}
-cv.addEventListener("pointerdown",e=>{try{cv.setPointerCapture(e.pointerId)}catch(x){}PT.set(e.pointerId,{x:e.clientX,y:e.clientY});
+let tap0=null;cv.addEventListener("pointerdown",e=>{try{cv.setPointerCapture(e.pointerId)}catch(x){}PT.set(e.pointerId,{x:e.clientX,y:e.clientY});tap0=PT.size===1?{x:e.clientX,y:e.clientY,t:Date.now()}:null;
  if(PT.size===2){const [a,b]=[...PT.values()];gz={d:Math.hypot(a.x-b.x,a.y-b.y),i:ZI};g0=null}else{g0={x:e.clientX,p:PAN};gz=null;cvPos(e);
  const n=Date.now();if(n-tapT<320){PAN=0;setZoom(0)}tapT=n}});
 cv.addEventListener("pointermove",e=>{const p=PT.get(e.pointerId);if(p){p.x=e.clientX;p.y=e.clientY}
  if(PT.size>=2&&gz){const [a,b]=[...PT.values()],r=Math.hypot(a.x-b.x,a.y-b.y)/gz.d;setZoom(gz.i+(r>1?Math.floor(Math.log(r)/Math.log(1.35)):Math.ceil(Math.log(r)/Math.log(1.35))));return}
  if(g0&&e.pointerType!=="mouse"||g0&&(e.buttons&1)){const w=cv.getBoundingClientRect().width-106;if(ZOOM<300)PAN=g0.p+(e.clientX-g0.x)/w*ZOOM}
  cvPos(e)});
-const cvUp=e=>{PT.delete(e.pointerId);if(PT.size<2)gz=null;if(!PT.size){g0=null;if(e.pointerType!=="mouse")MX=null}};
+const cvUp=e=>{if(e.type==="pointerup"&&tap0&&PT.size===1&&Math.hypot(e.clientX-tap0.x,e.clientY-tap0.y)<8&&Date.now()-tap0.t<450&&!(e.pointerType==="mouse"&&e.button))whyAt(e.clientX);tap0=null;PT.delete(e.pointerId);if(PT.size<2)gz=null;if(!PT.size){g0=null;if(e.pointerType!=="mouse")MX=null}};
 cv.addEventListener("pointerup",cvUp);cv.addEventListener("pointercancel",cvUp);cv.onmouseleave=()=>MX=null;
 $("liveBtn").onclick=()=>{PAN=0;setZoom(0)};
 function feedChart(s){H=(s.history||[]).map(p=>({t:p[0],v:p[1]}));OH=(s.odds_history||[]).map(p=>({t:p[0],v:p[1]}));

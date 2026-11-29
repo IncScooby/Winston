@@ -312,7 +312,7 @@ st: Dict[str, Any] = {
     "ticks": deque(maxlen=600), "history": [], "odds_hist": [],
     "window_start": None, "window_open": None, "open_source": "", "partial": False,
     "win_trades": {}, "win_losses": {}, "side_block": {}, "last_exit_loss": False, "basis": 0.0,
-    "loss_streak": 0, "pause_until": 0.0, "tick_buf": [], "rounds": [], "cfg_backups": [], "my_presets": [], "round_terry": None, "round_mom": None,
+    "loss_streak": 0, "pause_until": 0.0, "tick_buf": [], "rounds": [], "cfg_backups": [], "my_presets": [], "decisions": [], "round_terry": None, "round_mom": None,
     "mid_hist": deque(maxlen=400), "gates": [], "eval": {}, "side_since": {"side": None, "since": 0.0}, "last_exit_ts": 0.0, "entry_block_until": 0.0,
     "terry": None, "terry_status": "starting", "terry_key": None,
     "gamma": {}, "gamma_status": "starting", "clob": None, "clob_status": "starting",
@@ -1181,6 +1181,10 @@ async def consider_entry(q: Dict[str, Any], elapsed: float, move: float, res) ->
     side, p, edge, G = res
     ws, now = st["window_start"], time.time()
     bad = next((g for g in G if not g["ok"]), None)
+    st["decisions"].append({"t": int(now), "e": round(elapsed), "w": ws, "side": side, "ok": bad is None,
+                            "gates": [{k: g[k] for k in ("key", "label", "ok", "note", "fix") if k in g} for g in G
+                                      if not g["ok"]][:3], "p": None if p is None else round(p, 3)})
+    del st["decisions"][:-1500]
     if bad:
         return think(f"gate:{bad['key']}:{side}", f"Waiting. {bad['label']}." + (f" {bad['note']}" if bad["note"] else ""))
     price = fill_px(q, side, "buy")
@@ -1188,6 +1192,7 @@ async def consider_entry(q: Dict[str, Any], elapsed: float, move: float, res) ->
            f"{p * 100:.0f}% vs cost {price * (1 + cfg['fee_pct'] / 100) * 100:.0f}% (+{edge * 100:.1f} pts).")
     try:
         await open_position(side, q, manual=False, confidence=st["signal"]["confidence"], move_pct=move, why=why)
+        st["decisions"][-1]["bought"] = f"Bought {side} at {pc(price)}"
     except Exception as e:  # noqa: BLE001
         st["entry_block_until"] = time.time() + 10
         add_log(f"Entry failed: {e}")
@@ -1886,6 +1891,19 @@ async def delete_preset(body: PresetDelete, x_admin_token: str = Header(default=
     st["my_presets"] = [p for p in st["my_presets"] if p["id"] != body.id]
     save_state()
     return {"status": "success"}
+
+
+@app.get("/why")
+async def why(t: int, x_admin_token: str = Header(default="")):
+    """The bot's decision at (or just before) second t: what blocked it, with one-tap setting fixes."""
+    require_auth(x_admin_token)
+    near = [d for d in st["decisions"] if abs(d["t"] - t) <= 2]
+    if not near:
+        return {"found": False, "note": "No entry decision was recorded for that second. Winston was probably holding "
+                                         "a position, paused, or that round is older than the last 25 minutes."}
+    d = min(near, key=lambda x: abs(x["t"] - t))
+    keys = {kk for g in d["gates"] if "fix" in g for kk in g["fix"]["set"]}
+    return {"found": True, "decision": d, "holding": bool(st["position"]), "cfg": {k: cfg[k] for k in keys}}
 
 
 @app.post("/cashout")
