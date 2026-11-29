@@ -293,7 +293,7 @@ const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}},lsSet=
 let API=(lsGet("deskApi")||window.location.origin).replace(/\/+$/,""),TOKEN=lsGet("deskToken")||"";
 let CV=0,S=null,offset=0,busy=false,built=false,activeSl=null,lastClosed=null,lastBtc=0;
 const usd=x=>(x<0?"-":"+")+"$"+Math.abs(x).toFixed(2),plain=x=>"$"+Number(x).toFixed(2),money=x=>"$"+Number(x).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
-const pct=p=>p==null?"–":Math.round(p*100)+"¢",cls=x=>x>=0?"up":"dn";
+const pct=p=>p==null?"–":Math.round(p*100)+"%",cls=x=>x>=0?"up":"dn";
 const clock=t=>new Date(t*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"});
 const dur=s=>{s=Math.round(s);return Math.floor(s/60)+"m "+String(s%60).padStart(2,"0")+"s"};
 function roll(el,to,fmt,ms){ms=ms||450;if(to==null||isNaN(to)){el.textContent=fmt(null);el._v=null;return}
@@ -389,7 +389,7 @@ function draw(){
   (S.markers||[]).forEach(mk=>{if(mk.time<ws)return;const x=X(mk.time),y=Y(nearest(pts,mk.time)),en=mk.kind==="enter",col=en?(mk.side==="UP"?CL.up:CL.dn):CL.am;
    cx.fillStyle=col;cx.strokeStyle=CL.bg;cx.lineWidth=1.5*d;cx.beginPath();
    if(en){const s=mk.side==="UP"?1:-1;cx.moveTo(x,y-s*4*d);cx.lineTo(x-6*d,y+s*9*d);cx.lineTo(x+6*d,y+s*9*d);cx.closePath()}else cx.arc(x,y,5*d,0,7);cx.stroke();cx.fill();
-   cx.font="600 "+(9.5*d)+"px "+MONO;cx.textAlign="center";cx.fillText(en?(mk.side==="UP"?"Up ":"Down ")+Math.round(mk.price*100)+"¢":usd(mk.pnl||0),x,y-(en&&mk.side==="DOWN"?-22*d:15*d))})}
+   cx.font="600 "+(9.5*d)+"px "+MONO;cx.textAlign="center";cx.fillText(en?(mk.side==="UP"?"Up ":"Down ")+Math.round(mk.price*100)+"%":usd(mk.pnl||0),x,y-(en&&mk.side==="DOWN"?-22*d:15*d))})}
  cx.restore();
  /* odds panel: Polymarket's own Up probability on the same clock; trades sit at their contract price */
  cx.strokeStyle="rgba(139,151,171,.22)";cx.lineWidth=d;cx.strokeRect(P.l,ot,pw,oh);
@@ -402,11 +402,11 @@ function draw(){
   cx.strokeStyle=col;cx.lineWidth=2*d;cx.lineJoin="round";cx.beginPath();trace(OP,OM,true);cx.stroke();
   (S.markers||[]).forEach(mk=>{if(mk.time<ws||mk.price==null)return;const u=mk.side==="UP"?mk.price*100:100-mk.price*100,en=mk.kind==="enter";cx.fillStyle=en?(mk.side==="UP"?CL.up:CL.dn):CL.am;cx.strokeStyle=CL.bg;cx.lineWidth=1.5*d;cx.beginPath();cx.arc(X(mk.time),YO(u),4.5*d,0,7);cx.stroke();cx.fill()});
   cx.restore();
-  TG.push([YO(lv),col,"Up "+lv.toFixed(0)+"¢ Down "+(100-lv).toFixed(0)+"¢",1])}
+  TG.push([YO(lv),col,"Up "+lv.toFixed(0)+"% Down "+(100-lv).toFixed(0)+"%",1])}
  /* axis tags, nudged apart so they never overlap */
  let py=-1e9;TG.filter(t=>t[3]||(t[0]>=P.t-2&&t[0]<=P.t+ph+2)).sort((a,b)=>a[0]-b[0]).forEach(t=>{if(!t[3])t[0]=Math.max(t[0],py+16*d);py=t[0];cx.fillStyle=t[1];cx.beginPath();cx.roundRect?cx.roundRect(P.l+pw+3*d,t[0]-7.5*d,90*d,15*d,4*d):cx.rect(P.l+pw+3*d,t[0]-7.5*d,90*d,15*d);cx.fill();cx.fillStyle=CL.bg;cx.textAlign="center";cx.font="700 "+(9.5*d)+"px "+MONO;cx.fillText(t[2],P.l+pw+48*d,t[0])});
  if(MX!=null){const mx=MX*d,my=MY*d;if(mx>P.l&&mx<P.l+pw&&my>P.t&&my<ot+oh){cx.strokeStyle="rgba(232,230,223,.4)";cx.lineWidth=d;cx.setLineDash([3*d,3*d]);cx.beginPath();cx.moveTo(mx,P.t);cx.lineTo(mx,ot+oh);if(my<P.t+ph){cx.moveTo(P.l,my);cx.lineTo(P.l+pw,my)}cx.stroke();cx.setLineDash([]);
-  const tt=t0+(mx-P.l)/pw*(t1-t0),vv=nearest(pts,tt),ov=nearest(OH,tt),sc=Math.max(0,Math.floor(tt-ws)),tx=Math.floor(sc/60)+":"+String(sc%60).padStart(2,"0")+"   BTC "+money(vv)+"  ("+usd(vv-o)+" vs target)"+(OH.length?"   Up "+Math.round(ov)+"¢":"");
+  const tt=t0+(mx-P.l)/pw*(t1-t0),vv=nearest(pts,tt),ov=nearest(OH,tt),sc=Math.max(0,Math.floor(tt-ws)),tx=Math.floor(sc/60)+":"+String(sc%60).padStart(2,"0")+"   BTC "+money(vv)+"  ("+usd(vv-o)+" vs target)"+(OH.length?"   Up "+Math.round(ov)+"%":"");
   cx.font="600 "+(11*d)+"px "+MONO;cx.textAlign="left";const w=cx.measureText(tx).width+18*d;cx.fillStyle="rgba(11,16,24,.92)";cx.fillRect(P.l+6*d,P.t+20*d,w,22*d);cx.fillStyle=CL.tx;cx.fillText(tx,P.l+15*d,P.t+31*d)}}
 }
 document.querySelectorAll("#mode button").forEach(b=>b.onclick=()=>{CM=b.dataset.m;document.querySelectorAll("#mode button").forEach(x=>x.classList.toggle("on",x===b))});
