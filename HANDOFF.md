@@ -110,3 +110,4 @@ index.html:
 ## Update 2026-11-28 (late)
 - Added preset "My settings" (id mine) from the user's screenshots (the settings that were printing: +6c fixed TP, stop .055, entry 0-299s, 1 trade/round, price band .29-.86, min edge .02, min_win_prob .62). hold_to_settle_price set to 1.0 (user dislikes riding to 95/99%; his saved value was 0.95 = the cause).
 - Evidence: ~18 of 19 visible paper trades were take-profit +$3-7, one emergency stop -$9.97 (paper fills are optimistic). Next: backtest "mine" vs others with backtest.py --compare; check real odds lag on ticks.jsonl.
+- 2026-11-28 night: Vice Miami skin v2 (sunset sun, moving neon grid, palms, VHS scanlines/flicker, RGB-split headings, Bungee fonts, WINSTON splash fade in/out ~3s). Vice is now the DEFAULT look; moon button switches to the plain look (localStorage winstonTheme: vice|plain). Fonts load from Google Fonts (not testable in the sandbox).

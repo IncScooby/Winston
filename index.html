@@ -6,7 +6,7 @@
 <title>Winston</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 34'%3E%3Crect width='34' height='34' rx='9' fill='%233ddc97'/%3E%3Cpath d='M7 11l4.2 12 5.8-10 5.8 10L27 11' fill='none' stroke='%230b1018' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Manrope:wght@500;600;700;800&family=Bungee&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Manrope:wght@500;600;700;800&family=Bungee&family=Bungee+Inline&family=Baloo+2:wght@600;700;800&display=swap" rel="stylesheet">
 <style>
 :root{--bg:#0b1018;--pn:#111826;--pn2:#0d1420;--ln:#1f2b3f;--ln2:#2c3d5a;--tx:#e8e6df;--mu:#8b97ab;--up:#3ddc97;--dn:#ff6b6b;--am:#f2b84b;--sk:#6aa8ff;
 --ui:Manrope,system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
@@ -146,6 +146,49 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 @keyframes splashBar{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 @keyframes splashOut{to{opacity:0;visibility:hidden}}
 @media (prefers-reduced-motion:reduce){.splash,.splash *{animation-duration:.01s!important;animation-delay:0s!important}}
+
+/* ===== Vice Miami skin v2: sunset, grid, palms, VHS scanlines, neon ===== */
+.vibe,.vhs{display:none}
+[data-theme=vice]{--ui:"Baloo 2",Manrope,system-ui,sans-serif;--bg:#10051c;--pn:#1c0a33;--pn2:#14072a;--ln:#4a1f78;--ln2:#8a3fd0;--tx:#fff4fb;--mu:#c7a8ee;--up:#2ef2d0;--dn:#ff3d9a;--am:#ffc46b;--sk:#7fb2ff;--hot:#ff3d9a;--cy:#2ef2d0;--sun:#ffb347}
+[data-theme=vice] body{background:linear-gradient(#2d0b4e 0%,#4a0f5c 34%,#10051c 70%);background-attachment:fixed}
+[data-theme=vice] .vibe{display:block;position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+[data-theme=vice] .wrap{position:relative;z-index:2}
+.vibe .sun{position:absolute;left:50%;top:6vh;width:min(520px,92vw);aspect-ratio:1;transform:translateX(-50%);border-radius:50%;
+ background:linear-gradient(#ffe36b 0%,#ff9a4d 38%,#ff3d9a 72%,#b02cff 100%);opacity:.5;filter:drop-shadow(0 0 60px #ff3d9aaa);
+}
+.vibe .sun::after{content:"";position:absolute;inset:44% 0 0;background:repeating-linear-gradient(transparent 0 11px,#2d0b4e 11px 16px)}
+.vibe .grid{position:absolute;left:-50%;right:-50%;bottom:-8vh;height:46vh;transform:perspective(380px) rotateX(62deg);transform-origin:bottom;
+ background:linear-gradient(90deg,#ff3d9a66 1.5px,transparent 1.5px) 0 0/60px 100%,linear-gradient(#2ef2d055 1.5px,transparent 1.5px) 0 0/100% 44px;
+ -webkit-mask:linear-gradient(transparent,#000 60%);mask:linear-gradient(transparent,#000 60%);animation:gridMove 3.2s linear infinite}
+@keyframes gridMove{to{background-position:0 0,0 44px}}
+.vibe .palm{position:absolute;bottom:0;height:min(62vh,520px);width:auto;opacity:.9}
+.vibe .palm.l{left:-34px}.vibe .palm.r{right:-40px;transform:scaleX(-1)}
+@media (max-width:700px){.vibe .sun{top:26vh;opacity:.4}.vibe .palm{height:34vh;opacity:.55}.vibe .palm.l{left:-46px}.vibe .palm.r{right:-52px}}
+[data-theme=vice] .vhs{display:block;position:fixed;inset:0;z-index:150;pointer-events:none;
+ background:repeating-linear-gradient(transparent 0 2px,rgba(0,0,0,.18) 2px 3px),radial-gradient(ellipse at center,transparent 58%,rgba(8,0,20,.55) 100%);mix-blend-mode:multiply;animation:vhsFlick 6s steps(1) infinite}
+@keyframes vhsFlick{0%,92%,100%{opacity:1}93%{opacity:.82}95%{opacity:1}97%{opacity:.9}}
+[data-theme=vice] .card{background:linear-gradient(180deg,rgba(32,12,58,.88),rgba(20,7,42,.9));border:1px solid var(--ln2);box-shadow:0 0 0 1px #ff3d9a22,0 0 26px #8a3fd033,inset 0 1px 0 #ffffff14;backdrop-filter:blur(3px)}
+[data-theme=vice] .top small,[data-theme=vice] #delta{text-shadow:0 1px 6px #10051c}
+[data-theme=vice] .brand b{font:400 24px Bungee,sans-serif;letter-spacing:.03em;text-shadow:2px 0 #ff3d9a,-2px 0 #2ef2d0,0 0 18px #ff3d9a88}
+[data-theme=vice] .price{text-shadow:1.5px 0 #ff3d9a99,-1.5px 0 #2ef2d099,0 0 14px #2ef2d044}
+[data-theme=vice] h3,[data-theme=vice] .tabs button,[data-theme=vice] .mode{font-family:"Bungee Inline",Bungee,sans-serif;font-weight:400;letter-spacing:.04em}
+[data-theme=vice] .tabs{border-bottom-color:var(--ln2)}
+[data-theme=vice] .tabs button{border-radius:12px 12px 0 0;color:var(--mu)}
+[data-theme=vice] .tabs .on{color:#fff;background:linear-gradient(#ff3d9a55,#ff3d9a00);border-bottom-color:var(--hot);text-shadow:0 0 12px var(--hot)}
+[data-theme=vice] .btn,[data-theme=vice] .pill,[data-theme=vice] .seg{border-color:var(--ln2);background:#1c0a33cc}
+[data-theme=vice] .btn:hover{border-color:var(--hot);box-shadow:0 0 14px #ff3d9a55}
+[data-theme=vice] .seg .on,[data-theme=vice] .tg .on{background:linear-gradient(135deg,#ff3d9a,#ff8a4d);color:#1a0630;box-shadow:0 0 14px #ff3d9a66}
+[data-theme=vice] .cvw{background:#0e0620cc;border-color:var(--ln2);box-shadow:0 0 30px #ff3d9a22,inset 0 0 50px #2ef2d010}
+[data-theme=vice] input[type=range]{accent-color:#ff3d9a}
+[data-theme=vice] .splash{display:flex;position:fixed;inset:0;z-index:300;align-items:center;justify-content:center;flex-direction:column;gap:14px;background:linear-gradient(#2d0b4e,#10051c);pointer-events:none;animation:splashOut .9s ease 2.3s forwards}
+[data-theme=vice] .splash::before{content:"";position:absolute;width:min(420px,80vw);aspect-ratio:1;border-radius:50%;background:linear-gradient(#ffe36b,#ff3d9a 70%,#b02cff);opacity:.5;filter:blur(2px);animation:splashSun 2.4s ease both}
+[data-theme=vice] .splash::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(transparent 0 2px,rgba(0,0,0,.22) 2px 3px)}
+.splash b{position:relative;z-index:2;font:400 clamp(38px,11vw,72px) Bungee,sans-serif;letter-spacing:.06em;color:#fff4fb;text-shadow:3px 0 #ff3d9a,-3px 0 #2ef2d0,0 0 28px #ff3d9a,0 0 60px #2ef2d0;animation:splashWord 2.4s ease both}
+.splash i{position:relative;z-index:2;width:min(240px,60vw);height:3px;border-radius:3px;background:linear-gradient(90deg,#ff3d9a,#2ef2d0);box-shadow:0 0 12px #ff3d9a;animation:splashBar 1.6s ease .3s both}
+.splash u{position:relative;z-index:2;text-decoration:none;font:400 13px "Bungee Inline",Bungee,sans-serif;letter-spacing:.3em;color:#c7a8ee;animation:splashWord 2.4s ease .1s both}
+@keyframes splashWord{0%{opacity:0;transform:scale(.96);filter:blur(6px)}30%{opacity:1;transform:none;filter:none}62%{opacity:1}72%{opacity:.55}80%{opacity:1}100%{opacity:1}}
+@keyframes splashSun{from{transform:translateY(40px) scale(.8);opacity:0}to{transform:none;opacity:.5}}
+@media (prefers-reduced-motion:reduce){.vibe .grid,[data-theme=vice] .vhs{animation:none}}
 </style></head><body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
@@ -166,8 +209,9 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 <symbol id="i-theme" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9c0-1.2-1-1.8-2-1.4a4 4 0 0 1-5.6-5.6C14 4 13.2 3 12 3z"/></symbol>
 <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
 </defs></svg>
+<div class="vibe" aria-hidden="true"><div class="sun"></div><div class="grid"></div><svg class="palm l" viewBox="0 0 220 520" fill="#12041f" aria-hidden="true"><path d="M104 520c4-120 6-230-6-330h14c8 100 8 210 14 330z"/><g><path d="M108 188C70 120 20 112-6 138c40-14 78-2 114 50z"/><path d="M108 188C80 96 52 56 14 52c30 18 56 56 94 136z"/><path d="M110 186C118 90 150 48 196 40c-40 14-66 52-86 146z"/><path d="M112 188c40-66 92-82 126-60-40-8-84 6-126 60z"/><path d="M108 190C60 170 26 190 8 226c34-26 66-30 100-36z"/><path d="M112 190c46-14 84 6 100 44-28-24-62-32-100-44z"/></g></svg><svg class="palm r" viewBox="0 0 220 520" fill="#12041f" aria-hidden="true"><path d="M104 520c4-120 6-230-6-330h14c8 100 8 210 14 330z"/><g><path d="M108 188C70 120 20 112-6 138c40-14 78-2 114 50z"/><path d="M108 188C80 96 52 56 14 52c30 18 56 56 94 136z"/><path d="M110 186C118 90 150 48 196 40c-40 14-66 52-86 146z"/><path d="M112 188c40-66 92-82 126-60-40-8-84 6-126 60z"/><path d="M108 190C60 170 26 190 8 226c34-26 66-30 100-36z"/><path d="M112 190c46-14 84 6 100 44-28-24-62-32-100-44z"/></g></svg></div><div class="vhs" aria-hidden="true"></div>
 <div class="flash" id="flash"></div>
-<div class="splash" id="splash" aria-hidden="true"><b>WINSTON</b><i></i></div>
+<div class="splash" id="splash" aria-hidden="true"><b>WINSTON</b><i></i><u>5-MINUTE BTC DESK</u></div>
 <div class="wrap" id="app">
 <header class="top">
 <div class="brand"><svg class="mark" viewBox="0 0 34 34" aria-hidden="true"><defs><linearGradient id="mg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3ddc97"/><stop offset="1" stop-color="#6aa8ff"/></linearGradient></defs><rect width="34" height="34" rx="9" fill="url(#mg)"/><path d="M7 11l4.2 12 5.8-10 5.8 10L27 11" fill="none" stroke="#0b1018" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b>Winston</b><small>5-minute BTC desk</small></div></div>
@@ -446,9 +490,9 @@ function openTrade(t){
 $("tmClose").onclick=()=>$("tradeModal").classList.remove("show");
 document.querySelectorAll(".modal").forEach(m=>m.addEventListener("click",e=>{if(e.target===m&&m.id!=="liveModal")m.classList.remove("show")}));
 function openSet(){$("apiIn").value=API;$("tokIn").value=TOKEN;$("setModal").classList.add("show")}
-(function(){const apply=t=>{document.documentElement.dataset.theme=t==="vice"?"vice":"";
+(function(){const apply=t=>{document.documentElement.dataset.theme=t==="vice"?"vice":"";document.querySelector("meta[name=theme-color]").content=t==="vice"?"#2d0b4e":"#0b1018";
   const v=t==="vice";Object.assign(CL,v?{up:"#2ef2d0",dn:"#ff3d9a",am:"#ffb86b",sk:"#8ab0ff",mu:"#bb9fe0",tx:"#fff1fb",bg:"#12061f"}:{up:"#3ddc97",dn:"#ff6b6b",am:"#f2b84b",sk:"#6aa8ff",mu:"#8b97ab",tx:"#e8e6df",bg:"#0b1018"})};
- apply(lsGet("winstonTheme")||"");$("themeBtn").onclick=()=>{const n=document.documentElement.dataset.theme==="vice"?"":"vice";lsSet("winstonTheme",n);apply(n)}})();
+ apply(lsGet("winstonTheme")===null||lsGet("winstonTheme")===undefined?"vice":lsGet("winstonTheme"));$("themeBtn").onclick=()=>{const n=document.documentElement.dataset.theme==="vice"?"":"vice";lsSet("winstonTheme",n||"plain");apply(n)}})();
 $("gear").onclick=openSet;$("setCancel").onclick=()=>$("setModal").classList.remove("show");
 $("setSave").onclick=()=>{API=($("apiIn").value.trim()||window.location.origin).replace(/\/+$/,"");TOKEN=$("tokIn").value.trim();lsSet("deskApi",API);lsSet("deskToken",TOKEN);$("setModal").classList.remove("show");built=false;tick()};
 
