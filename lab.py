@@ -356,7 +356,7 @@ def suggest(wins, base: Dict[str, Any], ref: Dict[str, Any], variants: Dict[str,
 
 # -------------------------------------------------------------------- main ----
 def main() -> None:
-    d = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
+    d = Path([a for a in sys.argv[1:] if not a.startswith("--")][0] if len(sys.argv) > 1 else ".")
     t0 = time.time()
     state = {}
     try:
@@ -431,5 +431,72 @@ def main() -> None:
     say(f"done in {report['runtime_sec']}s")
 
 
+# ---------------------------------------------------------------- community ----
+COMMUNITY_KEYS = ("signal_source", "stake_usd", "entry_min_sec", "entry_max_sec", "min_win_prob", "min_edge",
+                  "min_entry_price", "max_entry_price", "take_profit", "stop_loss", "rev_exit_pct", "rev_window_sec",
+                  "max_vol_5m", "follow_recent_rounds", "max_trades_per_window", "paused")
+
+
+def community_main(d: Path) -> None:
+    """Separate from the owner's own lab: how everyone ELSE's Winston is doing, and how each person's current
+    settings would have done on the same recorded market. Usernames only (no emails, passwords or keys).
+    Writes DATA_DIR/community_report.json and prints COMMUNITY lines."""
+    t0 = time.time()
+
+    def say_c(msg: str) -> None:
+        print("COMMUNITY " + msg, flush=True)
+
+    names = {}
+    try:
+        users = json.loads((d / "users.json").read_text()).get("users", {})
+        names = {uid: u.get("username", uid) for uid, u in users.items()}
+    except Exception:  # noqa: BLE001
+        pass
+    people = []
+    for p in sorted((d / "users").glob("*.json")) if (d / "users").exists() else []:
+        uid = p.stem
+        if uid not in names:
+            continue  # removed account
+        try:
+            data = json.loads(p.read_text())
+        except Exception:  # noqa: BLE001
+            continue
+        people.append({"uid": uid, "name": names[uid], "trades": list(data.get("trades", [])),
+                       "config": data.get("config") or {}})
+    report: Dict[str, Any] = {"generated": int(time.time()), "people": [], "pooled": {}, "note":
+                              "Other accounts only, kept apart from the owner's Lab report. Replays use the same "
+                              "recorded market and the same limits as the Lab."}
+    say_c(f"{len(people)} account(s) with saved data")
+    wins = load_windows([d / "ticks.jsonl.1", d / "ticks.jsonl"]) if people else []
+    all_trades = []
+    for person in people[:25]:
+        tr = [t for t in person["trades"] if t.get("entry") and "pnl" in t]
+        all_trades += [{**t, "_who": person["name"]} for t in tr]
+        stats = {m: _agg([t for t in tr if t.get("mode") == m]) for m in ("paper", "live")}
+        row: Dict[str, Any] = {"name": person["name"], "paper": stats["paper"], "live": stats["live"],
+                               "settings": {k: person["config"].get(k) for k in COMMUNITY_KEYS}}
+        if len(wins) >= 30:
+            r = run(wins, sim_cfg(person["config"]))
+            row["replay"] = {h: {"n": r[h]["n"], "win_rate": r[h]["win_rate"], "pnl": r[h]["pnl"],
+                                 "roi_pct": r[h]["roi_pct"]} for h in ("all", "older half", "newer half", "last 3 hours")}
+        report["people"].append(row)
+        rp = row.get("replay", {}).get("all", {})
+        say_c(f"{person['name']}: paper {stats['paper'].get('n', 0)} trades P&L ${stats['paper'].get('pnl', 0):+.2f} | "
+              f"live {stats['live'].get('n', 0)} trades | their settings replayed: ${rp.get('pnl', 0):+.0f} "
+              f"over {rp.get('n', 0)} trades")
+    if all_trades:
+        pooled = trade_report([{k: v for k, v in t.items() if k != "_who"} for t in all_trades]).get("paper", {})
+        report["pooled"] = {k: pooled.get(k) for k in ("all", "exit reason", "entry price", "entry second")}
+    report["people"].sort(key=lambda r: -(r.get("replay", {}).get("all", {}).get("pnl") or 0))
+    report["runtime_sec"] = round(time.time() - t0, 1)
+    tmp = d / "community_report.tmp"
+    tmp.write_text(json.dumps(report, default=str))
+    tmp.replace(d / "community_report.json")
+    say_c(f"done in {report['runtime_sec']}s")
+
+
 if __name__ == "__main__":
-    main()
+    if "--community" in sys.argv:
+        community_main(Path([a for a in sys.argv[1:] if not a.startswith("--")][0]))
+    else:
+        main()

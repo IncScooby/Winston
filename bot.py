@@ -340,6 +340,7 @@ st: Dict[str, Any] = {
     "lab_status": "not run yet", "lab_running": False, "us_scan": None,
     "us_series": None, "us_routes": {}, "us_last_miss": None, "us_crypto_series": None,
     "us_long_is": None, "us_long_votes": [], "us_cmp_ws": None,
+    "community_status": "not run yet", "community_running": False,
     "logs_shared": [], "chat_shared": [], "last_kind_shared": {}, "prev_quote": None, "prev_ws": None,
     "user_ws": None, "ctx_lock": None, "mkt_client": None,
 }
@@ -465,8 +466,8 @@ def add_log(msg: str) -> None:
     line = f"[{time.strftime('%H:%M:%S')}] {msg}"
     st["logs"].insert(0, line)
     del st["logs"][80:]
-    who = ACTIVE["uid"]
-    print(line if who == OWNER else f"[{time.strftime('%H:%M:%S')}] @{user_name(who)} {msg}", flush=True)
+    if ACTIVE["uid"] == OWNER:  # other people's lines stay in their own Winston, out of the owner's server log
+        print(line, flush=True)
 
 
 def log_shared(msg: str) -> None:
@@ -483,9 +484,11 @@ def log_event(kind: str, **data: Any) -> None:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         if EVENT_FILE.exists() and EVENT_FILE.stat().st_size > 5_000_000:
             EVENT_FILE.replace(EVENT_FILE.with_suffix(".jsonl.1"))
-        if ACTIVE["uid"] != OWNER:
+        target = EVENT_FILE
+        if ACTIVE["uid"] != OWNER:  # other people's events go to their own file, never into the owner's
             data = {"user": user_name(ACTIVE["uid"]), **data}
-        with EVENT_FILE.open("a") as f:
+            target = COMMUNITY_EVENTS
+        with target.open("a") as f:
             f.write(json.dumps({"ts": round(time.time(), 3), "kind": kind, **data}, default=str) + "\n")
     except Exception:  # noqa: BLE001
         pass
@@ -2223,6 +2226,41 @@ async def clob_task() -> None:
 # ================================================================== LAB ==
 LAB_EVERY = max(1.0, float(os.environ.get("LAB_EVERY_HOURS", "12"))) * 3600
 LAB_FILE = DATA_DIR / "lab_report.json"
+COMMUNITY_FILE = DATA_DIR / "community_report.json"
+COMMUNITY_EVENTS = DATA_DIR / "community_events.jsonl"
+
+
+async def run_lab_process(*extra: str) -> int:
+    cmd = [sys.executable, str(BASE_DIR / "lab.py"), str(DATA_DIR), *extra]
+    if shutil.which("nice"):
+        cmd = ["nice", "-n", "15"] + cmd
+    proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(BASE_DIR), stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.STDOUT)
+    assert proc.stdout is not None
+    async for raw in proc.stdout:
+        print(raw.decode(errors="replace").rstrip()[:900], flush=True)
+    return await proc.wait()
+
+
+async def run_community() -> None:
+    """Community report: everyone else's Winston, kept apart from the owner's own lab and logs."""
+    if st["community_running"]:
+        return
+    st["community_running"], st["community_status"] = True, "running"
+    try:
+        for uid in list(CTX):  # make sure everyone's latest trades are on disk first
+            if uid != OWNER:
+                async with as_user(uid):
+                    save_state()
+        rc = await run_lab_process("--community")
+        st["community_status"] = (f"finished {datetime.now(TZ).strftime('%b %d %H:%M')}"
+                                  + ("" if rc == 0 else f" (error {rc})"))
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        st["community_status"] = f"failed: {type(e).__name__}: {e}"
+    finally:
+        st["community_running"] = False
 
 
 async def run_lab() -> None:
@@ -2235,17 +2273,11 @@ async def run_lab() -> None:
         async with as_user(OWNER):  # the lab studies the owner's Winston
             inp = {"config": {**cfg, "live_trading": False}, "presets": PRESET_LIST + st["my_presets"]}
         (DATA_DIR / "lab_input.json").write_text(json.dumps(inp, default=str))
-        cmd = [sys.executable, str(BASE_DIR / "lab.py"), str(DATA_DIR)]
-        if shutil.which("nice"):
-            cmd = ["nice", "-n", "15"] + cmd
-        proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(BASE_DIR), stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.STDOUT)
-        assert proc.stdout is not None
-        async for raw in proc.stdout:
-            print(raw.decode(errors="replace").rstrip()[:900], flush=True)
-        rc = await proc.wait()
+        rc = await run_lab_process()
         st["lab_status"] = f"finished {datetime.now(TZ).strftime('%b %d %H:%M')}" + ("" if rc == 0 else f" (error {rc})")
         log_shared(f"Lab report {st['lab_status']}.")
+        if ACC.users():
+            await run_community()
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001
@@ -2549,6 +2581,45 @@ async def export_data(x_admin_token: str = Header(default="")):
                 z.write(p, p.name)
     return Response(buf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": "attachment; filename=winston-data.zip"})
+
+
+@app.get("/community")
+async def community_report(x_admin_token: str = Header(default="")):
+    """Owner only: the Community report (everyone else's accounts), separate from the owner's Lab report."""
+    require_auth(x_admin_token)
+    try:
+        rep_ = json.loads(COMMUNITY_FILE.read_text())
+    except Exception:  # noqa: BLE001
+        rep_ = None
+    return {"status": st["community_status"], "running": st["community_running"], "report": rep_}
+
+
+@app.post("/community/run")
+async def community_run(x_admin_token: str = Header(default="")):
+    require_auth(x_admin_token)
+    if st["community_running"] or st["lab_running"]:
+        return {"status": "already running"}
+    asyncio.create_task(run_community())
+    return {"status": "started"}
+
+
+@app.get("/export/community")
+async def export_community(x_admin_token: str = Header(default="")):
+    """Owner only: other accounts' settings, trades and events in one zip. No passwords, emails or exchange keys
+    (users.json is never included); people appear by username only."""
+    require_auth(x_admin_token)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("usernames.json", json.dumps({u["id"]: u["username"] for u in ACC.users()}, indent=1))
+        for u in ACC.users():
+            p = user_file(u["id"])
+            if p.exists():
+                z.write(p, f"accounts/{u['username']}.json")
+        for p in (COMMUNITY_EVENTS, COMMUNITY_FILE):
+            if p.exists():
+                z.write(p, p.name)
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": "attachment; filename=winston-community.zip"})
 
 
 @app.get("/health")
