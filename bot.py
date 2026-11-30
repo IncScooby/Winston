@@ -959,14 +959,19 @@ def us_compare_log() -> None:
         return
     st["us_cmp_ws"] = ws
     q = st["last_quote"] or {}
-    slug = "cpc-" + us_event_slug(ws)
     try:
+        route = us_find_route(ws)
+        slug, inst = route["UP"]
         bid, ask = us_bbo(slug)
+        if inst == "SHORT":  # show the Up price either way
+            bid, ask = (None if ask is None else round(1 - ask, 4)), (None if bid is None else round(1 - bid, 4))
     except Exception as e:  # noqa: BLE001
-        print(f"USCMP {slug}: bbo error {describe_exc(e)[:200]}", flush=True)
+        miss = st.get("us_last_miss") or {}
+        print(f"USCMP {us_event_slug(ws)}: {str(e)[:200]} | lookups {json.dumps(miss.get('per_attempt'), default=str)[:600]}",
+              flush=True)
         return
     up = None if q.get("up") is None else round(q["up"] / max(1e-9, q["up"] + q["down"]), 3)
-    print(f"USCMP {slug}: US long bid {bid} ask {ask} | main feed Up {up} (bid {q.get('up_bid')} ask {q.get('up_ask')}) "
+    print(f"USCMP {slug}: US Up bid {bid} ask {ask} | main feed Up {up} (bid {q.get('up_bid')} ask {q.get('up_ask')}) "
           f"| learned LONG={st['us_long_is']} votes={st['us_long_votes'][-3:]}", flush=True)
 
 
