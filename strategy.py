@@ -114,6 +114,14 @@ def sigma_rem_pct(prices: List[float], left: float, lookback: int, est_vol_pct: 
     return s1 * math.sqrt(max(left, 3.0))
 
 
+def vol_5m(rets: Optional[List[float]]) -> Optional[float]:
+    """How jumpy BTC has been: realized 1-second volatility over the recent returns, scaled to 5 minutes (in %).
+    None when there are fewer than 30 returns to judge from."""
+    if not rets or len(rets) < 30:
+        return None
+    return statistics.pstdev(rets) * math.sqrt(WINDOW)
+
+
 def target_crosses(prices: List[float], target: float, lookback: int) -> int:
     """How many times price crossed the target in the last `lookback` seconds. A price that keeps stepping
     over the line is noise, not momentum."""
@@ -200,6 +208,13 @@ def evaluate_entry(cfg: Dict[str, Any], c: Dict[str, Any]):
     gate("confirm", f"Held {c['side_held']:.0f}s of {cfg['confirm_sec']:.0f}s, last 8s slope "
                     f"{'with' if slope_ok else 'AGAINST'} {side}", c["side_held"] >= cfg["confirm_sec"] and slope_ok, "",
          lower("confirm_sec", float(int(c["side_held"] * 2) / 2), f"Confirm for only {int(c['side_held'] * 2) / 2:.1f}s") if slope_ok else None)
+
+    mv = float(cfg.get("max_vol_5m", 0.0) or 0.0)
+    if mv > 0:  # v11: optional "too jumpy" filter (off when 0)
+        v = vol_5m(c.get("rets"))
+        gate("calm", "BTC calm enough: " + ("not enough data yet" if v is None else f"{v:.3f}% 5-min swing")
+             + f" (max {mv:.3f}%)", v is None or v <= mv, "",
+             lower("max_vol_5m", 0.0 if v is None else round(v + 0.001, 3), "Allow jumpier BTC"))
 
     crosses = target_crosses(prices, c["target"], int(cfg["chop_lookback_sec"]))
     gate("chop", f"Crossed the target {crosses}x in {cfg['chop_lookback_sec']:.0f}s (max {int(cfg['max_chop_crosses'])})",

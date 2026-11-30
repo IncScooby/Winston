@@ -106,7 +106,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "take_profit": 0.06, "stop_loss": 0.12, "force_exit_sec": 150, "scalp_mode": True,
     "inval_buffer_pct": 0.015, "inval_hold_sec": 4.0, "min_hold_sec": 3.0,
     "trail_pct": 0.04, "hold_to_settle_price": 0.95,
-    "rev_exit_pct": 0.0, "rev_window_sec": 3,
+    "rev_exit_pct": 0.0, "rev_window_sec": 3, "max_vol_5m": 0.0,
     # v8: exit + re-entry options
     "max_tp_price": 0.97, "exit_confirm_sec": 0.0, "manual_hands_off": True,
     "allow_reentry_after_loss": False, "allow_flip": True,
@@ -134,7 +134,7 @@ RANGES = {  # kept wide so the dashboard sliders are never silently clamped
     "min_win_prob": (0.0, 0.99), "chop_lookback_sec": (5, 120), "max_chop_crosses": (0, 20),
     "loss_streak_pause": (1, 10), "streak_pause_windows": (0, 12),
     "max_tp_price": (0.5, 0.995), "exit_confirm_sec": (0.0, 10.0),
-    "rev_exit_pct": (0.0, 1.0), "rev_window_sec": (1, 30),
+    "rev_exit_pct": (0.0, 1.0), "rev_window_sec": (1, 30), "max_vol_5m": (0.0, 2.0),
 }
 INT_KEYS = {"entry_min_sec", "entry_max_sec", "force_exit_sec", "max_trades_per_window", "max_window_losses",
             "max_chop_crosses", "loss_streak_pause", "streak_pause_windows", "rev_window_sec"}
@@ -158,6 +158,9 @@ CONTROLS = [
      "Seconds into the round after which I stop opening new trades. Later entries have less time to work."),
     ("confirm_sec", "Confirmation & gates", "Must hold side for", "num", 0, 15, 0.5, "s1",
      "BTC must stay on the same side of the target this long (and the last 8 seconds must be sloping my way) before I enter. Filters flickers."),
+    ("max_vol_5m", "Confirmation & gates", "Skip when BTC is jumpy", "num", 0, 0.3, 0.005, "p3",
+     "Skip entries while BTC's recent 1-second swings, scaled to 5 minutes, are bigger than this. Calm markets suit "
+     "quick scalps; whipsaw markets stop them out. 0 = off."),
     ("chop_lookback_sec", "Confirmation & gates", "Chop look-back", "num", 5, 120, 5, "s0",
      "How many seconds back I count how often BTC crossed the target line."),
     ("max_chop_crosses", "Confirmation & gates", "Max target crosses", "num", 0, 6, 1, "int",
@@ -1553,6 +1556,8 @@ def evaluate_entry(q: Dict[str, Any], elapsed: float, move: float):
     prices = [p[1] + basis for p in st["history"][-150:] if p[0] >= ws]
     ctx = {
         "elapsed": elapsed, "move": move, "signal": sig, "quote": q, "prices": prices, "target": target,
+        "rets": [(b[1] - a[1]) / a[1] * 100 for a, b in zip(st["history"][-121:-1], st["history"][-120:])
+                 if a[1] and b[0] - a[0] == 1],
         "side_held": (now - ss["since"]) if ss["side"] == sig.get("side") and sig.get("side") else 0.0,
         "odds_drop": {s: odds_drop(s, cfg["knife_window_sec"]) for s in ("UP", "DOWN")},
         "n_trades": st["win_trades"].get(ws, 0), "n_losses": st["win_losses"].get(ws, 0),

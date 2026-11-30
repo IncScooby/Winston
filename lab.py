@@ -150,6 +150,24 @@ def load_windows(paths: List[Path], max_windows: int = MAX_WINDOWS) -> List[Dict
     return wins
 
 
+def vol_profile(wins: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """How jumpy BTC was per round (same measure as the 'Skip when BTC is jumpy' setting), overall vs the last 3h."""
+    per = []
+    for W in wins:
+        p = [s["btc"] for s in W["sec"] if s]
+        r = [(b - a) / a * 100 for a, b in zip(p, p[1:]) if a]
+        v = S.vol_5m(r)
+        if v is not None:
+            per.append(v)
+
+    def pct(xs, q):
+        xs = sorted(xs)
+        return round(xs[min(len(xs) - 1, int(q * len(xs)))], 4) if xs else None
+    recent = per[-36:]
+    return {"median_all": pct(per, 0.5), "p80_all": pct(per, 0.8), "median_last_3h": pct(recent, 0.5),
+            "p80_last_3h": pct(recent, 0.8)}
+
+
 def lag_study(wins: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Correlation between a 1-second BTC move and the Up price change L seconds later (L = 0..6).
     The L with the highest correlation is how long the market takes to react."""
@@ -200,7 +218,8 @@ def sim_cfg(base: Dict[str, Any]) -> Dict[str, Any]:
 def run(wins: List[Dict[str, Any]], cfg: Dict[str, Any]) -> Dict[str, Any]:
     half = len(wins) // 2
     out = {}
-    for name, part in (("all", wins), ("older half", wins[:half]), ("newer half", wins[half:])):
+    parts = [("all", wins), ("older half", wins[:half]), ("newer half", wins[half:]), ("last 3 hours", wins[-36:])]
+    for name, part in parts:
         r = B.simulate(part, cfg)
         s = B.summarize(r)
         out[name] = {"n": s["n"], "win_rate": round(s["wr"] * 100, 1), "roi_pct": round(s["roi"] * 100, 2),
@@ -232,6 +251,8 @@ VARIANTS = [  # (label, change) applied one at a time to the CURRENT settings
     ("quick exit 0.04% in 3s", {"rev_exit_pct": 0.04, "rev_window_sec": 3}),
     ("quick exit 0.05% in 5s", {"rev_exit_pct": 0.05, "rev_window_sec": 5}),
     ("quick exit 0.03% + stop 8", {"rev_exit_pct": 0.03, "rev_window_sec": 3, "stop_loss": 0.08}),
+    ("skip jumpy BTC > 0.06%", {"max_vol_5m": 0.06}), ("skip jumpy BTC > 0.08%", {"max_vol_5m": 0.08}),
+    ("skip jumpy BTC > 0.10%", {"max_vol_5m": 0.10}), ("skip jumpy BTC > 0.13%", {"max_vol_5m": 0.13}),
 ]
 
 
@@ -284,7 +305,7 @@ def suggest(wins, base: Dict[str, Any], ref: Dict[str, Any], variants: Dict[str,
     if not change:
         return None
     return {"change": change, "labels": labels, "result": best,
-            "current": {h: ref[h] for h in ("all", "older half", "newer half")},
+            "current": {h: ref[h] for h in ("all", "older half", "newer half", "last 3 hours")},
             "note": ("Picked on past rounds and required to win clearly in both the older and the newer half. It is "
                      "still fitted to the past: watch the next day of paper trades before trusting it with money.")}
 
@@ -325,6 +346,9 @@ def main() -> None:
     if len(wins) >= 30:
         report["lag"] = lag_study(wins)
         say(f"odds reaction: corr by lag {report['lag']['corr_by_lag_sec']} -> peak {report['lag']['peak_lag_sec']}s")
+        report["volatility"] = vp = vol_profile(wins)
+        say(f"BTC jumpiness (5-min swing %): usual median {vp['median_all']} / 80th pct {vp['p80_all']} | "
+            f"last 3h median {vp['median_last_3h']} / 80th pct {vp['p80_last_3h']}")
         presets = [x for x in inp.get("presets", []) if isinstance(x, dict)]
         report["backtest"] = bt = backtest_suite(wins, cfg_now, presets)
         for name, r in bt.items():
@@ -333,18 +357,19 @@ def main() -> None:
             a = r["all"]
             say(f"replay {name}: n{a['n']} win {a['win_rate']}% (needs {a['breakeven_wr']}%) ROI {a['roi_pct']:+.2f}% "
                 f"P&L ${a['pnl']:+.0f} dd ${a['max_dd']:.0f} | halves ${r['older half']['pnl']:+.0f}/${r['newer half']['pnl']:+.0f} "
-                f"| exits {r['exits']}")
+                f"| last 3h ${r['last 3 hours']['pnl']:+.0f} (n{r['last 3 hours']['n']}) | exits {r['exits']}")
         sg = bt.get("suggestion")
         if sg:
             say(f"SUGGESTION {sg['change']} ({', '.join(sg['labels'])}): P&L ${sg['result']['all']['pnl']:+.0f} vs current "
                 f"${sg['current']['all']['pnl']:+.0f}, halves ${sg['result']['older half']['pnl']:+.0f}/"
-                f"${sg['result']['newer half']['pnl']:+.0f}")
+                f"${sg['result']['newer half']['pnl']:+.0f}, last 3h ${sg['result']['last 3 hours']['pnl']:+.0f} vs "
+                f"${sg['current']['last 3 hours']['pnl']:+.0f}")
         else:
             say("SUGGESTION none: no change beat the current settings in both halves")
         for label, r in bt["variants"].items():
             a = r["all"]
             say(f"  variant {label}: n{a['n']} win {a['win_rate']}% ROI {a['roi_pct']:+.2f}% P&L ${a['pnl']:+.0f} "
-                f"halves ${r['older half']['pnl']:+.0f}/${r['newer half']['pnl']:+.0f}"
+                f"halves ${r['older half']['pnl']:+.0f}/${r['newer half']['pnl']:+.0f} last 3h ${r['last 3 hours']['pnl']:+.0f}"
                 + ("  <-- better in both halves" if r["beats_current_in_both_halves"] else ""))
     else:
         say("not enough recorded rounds yet for replays (need 30)")

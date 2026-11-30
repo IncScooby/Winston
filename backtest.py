@@ -143,7 +143,12 @@ def simulate(wins: List[dict], cfg: Dict[str, Any]) -> Dict[str, Any]:
     seen_in_window = 0
     loss_streak, pause_until = 0, 0.0
     since_exit, last_exit_loss = 1e9, False
+    rets: List[float] = []  # recent 1-second BTC returns (%), carried across back-to-back rounds
+    prev_ws = None
     for W in wins:
+        if prev_ws is not None and W["ws"] - prev_ws != WINDOW:
+            rets = []  # a gap in the recording: don't mix unrelated stretches
+        prev_ws = W["ws"]
         ws, target, sec = W["ws"], W["target"], W["sec"]
         n_tr = n_loss = 0
         blocked: set = set()
@@ -152,6 +157,9 @@ def simulate(wins: List[dict], cfg: Dict[str, Any]) -> Dict[str, Any]:
         prices: List[float] = []
         for t in range(WINDOW):
             r = sec[t]
+            if prices and prices[-1]:
+                rets.append((r["btc"] - prices[-1]) / prices[-1] * 100)
+                del rets[:-120]
             prices.append(r["btc"])
             move = (r["btc"] - target) / target * 100
             if S.valid_book(r["ub"], r["ua"], r["db"], r["da"], 0.08):
@@ -187,6 +195,7 @@ def simulate(wins: List[dict], cfg: Dict[str, Any]) -> Dict[str, Any]:
             k = int(cfg["knife_window_sec"])
             drop = {s: ((sec[t - k][s.lower()] - r[s.lower()]) if t >= k else 0.0) for s in ("UP", "DOWN")}
             ctx = {"elapsed": t, "move": move, "signal": sig, "quote": q, "prices": prices[-150:], "target": target,
+                   "rets": rets,
                    "side_held": (t - side_since["t"]) if side_since["side"] == sig["side"] and sig["side"] else 0.0,
                    "odds_drop": drop, "n_trades": n_tr, "n_losses": n_loss, "last_exit_loss": last_exit_loss,
                    "since_exit": since_exit, "side_blocked": blocked, "position": False, "paused": False,

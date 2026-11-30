@@ -520,12 +520,13 @@ $("liveChk").onclick=async()=>{const o=$("liveOut");o.hidden=false;o.textContent
 function labTable(title,rows,cols){if(!rows||!Object.keys(rows).length)return"";
  return `<h4>${esc(title)}</h4><div class="lt"><table><tr><th></th>${cols.map(c=>`<th>${c[0]}</th>`).join("")}</tr>${Object.entries(rows).map(([k,v])=>`<tr${v._hi?' class="hi"':""}><td>${esc(k)}</td>${cols.map(c=>`<td class="${c[2]?cls(c[1](v)):""}">${c[3]?c[3](c[1](v)):c[1](v)}</td>`).join("")}</tr>`).join("")}</table></div>`}
 const LC=[["Trades",v=>v.n],["Win",v=>v.win_rate+"%"],["P&L",v=>v.pnl,1,usd],["ROI",v=>v.roi_pct,1,x=>(x>=0?"+":"")+x+"%"],["Avg win",v=>v.avg_win,0,usd],["Avg loss",v=>v.avg_loss,0,usd]];
-const RCOL=[["Trades",v=>v.all.n],["Win",v=>v.all.win_rate+"% / "+v.all.breakeven_wr+"%"],["P&L",v=>v.all.pnl,1,usd],["Older half",v=>v["older half"].pnl,1,usd],["Newer half",v=>v["newer half"].pnl,1,usd],["Worst dip",v=>"-$"+v.all.max_dd.toFixed(0)]];
+const RCOL=[["Trades",v=>v.all.n],["Win",v=>v.all.win_rate+"% / "+v.all.breakeven_wr+"%"],["P&L",v=>v.all.pnl,1,usd],["Older half",v=>v["older half"].pnl,1,usd],["Newer half",v=>v["newer half"].pnl,1,usd],["Last 3h",v=>(v["last 3 hours"]||{pnl:0}).pnl,1,usd],["Worst dip",v=>"-$"+v.all.max_dd.toFixed(0)]];
 async function showLab(){const o=$("labOut");o.hidden=false;o.innerHTML='<p class="hint">Loading the lab report...</p>';
  try{const r=await api("/lab"),R=r.report;let h=`<div class="row"><b>Lab report</b><span class="hint">${esc(r.running?"Running now, this takes a few minutes":"Status: "+r.status)}</span><button class="btn" id="labRun">Run again</button></div>`;
   if(!R){o.innerHTML=h+'<p class="hint">No report yet. The lab runs by itself about 2 minutes after each update and then twice a day.</p>'}
   else{const p=(R.trades||{}).paper;h+=`<p class="hint">Made ${new Date(R.generated*1000).toLocaleString()}. Replays use ${R.data.rounds} recorded rounds.</p>`;
    if(p){h+=labTable("Your paper trades",{"All trades":p.all,"Last 50":p["last 50"]},LC)+labTable("By how the trade ended",p["exit reason"],LC)+labTable("By entry price",p["entry price"],LC)+labTable("By second of the round you entered",p["entry second"],LC)}
+   if(R.volatility){const V=R.volatility;h+=`<h4>How jumpy BTC has been</h4><p class="hint">Typical round: ${V.median_all}% (busy rounds ${V.p80_all}%). Last 3 hours: ${V.median_last_3h}% (busy ${V.p80_last_3h}%). The "Skip when BTC is jumpy" setting uses this same measure.</p>`}
    if(R.lag){const L=R.lag;h+=`<h4>How fast the odds follow BTC</h4><p class="hint">Strongest reaction ${L.peak_lag_sec}s after a BTC move (${L.samples.toLocaleString()} samples). ${esc(L.meaning)}</p>`}
    if(R.backtest){const bt=R.backtest,main={};for(const k in bt)if(k!=="variants")main[k]=bt[k];
     const vs={};for(const k in bt.variants){vs[k]={...bt.variants[k],_hi:bt.variants[k].beats_current_in_both_halves}}
