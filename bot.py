@@ -1924,40 +1924,60 @@ async def delete_preset(body: PresetDelete, x_admin_token: str = Header(default=
 
 
 def discover_us_markets() -> Dict[str, Any]:
-    """Read-only: ask the US exchange what BTC / 5-minute markets it actually lists, so we can find the right slug."""
+    """Read-only: ask the US exchange what BTC / crypto markets it actually lists, so we can find the right slug."""
+    import inspect
     res: Dict[str, Any] = {}
     try:
         client = get_client()
     except Exception as e:  # noqa: BLE001
         return {"error": describe_exc(e)}
-    res["client_parts"] = [a for a in dir(client) if not a.startswith("_")][:30]
-    res["market_methods"] = [a for a in dir(getattr(client, "markets", None)) if not a.startswith("_")][:30]
-    seen: List[Dict[str, Any]] = []
-    attempts = [("markets", "list", {"limit": 100}), ("markets", "list", {}),
-                ("events", "list", {"limit": 100}), ("events", "list", {}),
-                ("markets", "search", {"query": "bitcoin"}), ("search", "query", {"query": "bitcoin"})]
-    for part, meth, kw in attempts:
+    sigs: Dict[str, str] = {}
+    for part in ("markets", "events", "series", "search"):
+        obj = getattr(client, part, None)
+        for m in [x for x in dir(obj) if not x.startswith("_")][:12]:
+            fn = getattr(obj, m, None)
+            if callable(fn):
+                try:
+                    sigs[f"{part}.{m}"] = str(inspect.signature(fn))[:160]
+                except Exception:  # noqa: BLE001
+                    sigs[f"{part}.{m}"] = "?"
+    res["signatures"] = sigs
+    hits: List[Dict[str, Any]] = []
+    keys = ("slug", "question", "title", "ticker", "name", "id", "endDate", "closed", "active", "category")
+
+    def scan(label: str, data: Any) -> None:
+        data = to_plain(data)
+        txt = json.dumps(data, default=str)
+        res[f"{label}_size"] = len(txt)
+        low = txt.lower()
+        for word in ("btc", "bitcoin", "crypto", "updown", "up-or-down"):
+            i = low.find(word)
+            if i >= 0:
+                res.setdefault(f"{label}_snippets", []).append(txt[max(0, i - 160): i + 200])
+        stack = [data]
+        while stack and len(hits) < 25:
+            x = stack.pop()
+            if isinstance(x, dict):
+                blob = json.dumps(x, default=str).lower()
+                if ("btc" in blob or "bitcoin" in blob) and any(k in x for k in ("slug", "ticker")):
+                    hits.append({"from": label, **{k: x.get(k) for k in keys if k in x}})
+                stack.extend(v for v in x.values() if isinstance(v, (dict, list)))
+            elif isinstance(x, list):
+                stack.extend(x)
+
+    calls = [("search", "query", ("bitcoin",), {}), ("search", "query", (), {"query": "bitcoin"}),
+             ("search", "query", (), {"q": "bitcoin"}), ("search", "search", ("bitcoin",), {}),
+             ("series", "list", (), {}), ("events", "list", (), {}), ("markets", "list", (), {})]
+    for part, meth, args, kw in calls:
         fn = getattr(getattr(client, part, None), meth, None)
         if not callable(fn):
             continue
+        label = f"{part}.{meth}" + ("(kw)" if kw else "")
         try:
-            data = to_plain(fn(**kw))
+            scan(label, fn(*args, **kw))
         except Exception as e:  # noqa: BLE001
-            res[f"{part}.{meth}_error"] = describe_exc(e)
-            continue
-        items = data if isinstance(data, list) else (next((v for v in data.values() if isinstance(v, list)), []) if isinstance(data, dict) else [])
-        res[f"{part}.{meth}_count"] = len(items)
-        for it in items:
-            if isinstance(it, dict):
-                txt = json.dumps(it, default=str).lower()
-                if "btc" in txt or "bitcoin" in txt:
-                    seen.append({k: it.get(k) for k in ("slug", "question", "title", "ticker", "endDate", "closed", "active") if k in it})
-        if items and not seen:
-            res["sample_slugs"] = [str(i.get("slug")) for i in items[:8] if isinstance(i, dict)]
-        break_ok = bool(items)
-        if break_ok:
-            break
-    res["btc_matches"] = seen[:15]
+            res[f"{label}_error"] = describe_exc(e)[:200]
+    res["btc_matches"] = hits
     return res
 
 

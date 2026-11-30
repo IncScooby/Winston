@@ -118,4 +118,5 @@ index.html:
 ## Live trading 404 diagnosis (latest)
 - /live-check showed credentials + $1.21 balance OK but retrieve_by_slug("btc-updown-5m-<ts>") -> 404. That slug format is the GLOBAL Polymarket (Gamma series btc-up-or-down-5m) naming; the US exchange SDK does not know it (polymarket-us-python issue #20 is the same open bug, no maintainer answer).
 - Added discover_us_markets(): /live-check now (when the market is not found) lists what the US exchange actually has (markets.list/events.list/search, BTC matches, sample slugs).
+- Round 1: markets.list() takes no args, returned 20 NFL markets, no BTC. Client has search/series/events. Discovery v2 prints method signatures and tries search("bitcoin"), series.list, events.list.
 - NEXT: user taps "Check live setup" again, read `discovery`; if BTC 5m markets exist on US, set LIVE_SLUG_TEMPLATE / live_slug() to that format; if none, live trading via the US SDK cannot work for these markets (offer options). Live stays OFF by default.
