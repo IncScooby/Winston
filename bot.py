@@ -2021,6 +2021,16 @@ async def us_scan_task() -> None:
         res = {"error": str(e)[:300], "miss": st["us_last_miss"]}
     st["us_scan"] = res
     print("USMKT route this round: " + json.dumps(res, default=str)[:3000], flush=True)
+    try:  # how the US market defines its target and settlement (read once, for the record)
+        md = to_plain(get_client().markets.retrieve_by_slug("cpc-" + us_event_slug(ws)))
+        md = md.get("market", md) if isinstance(md, dict) else {}
+        ev = to_plain(get_client().events.retrieve_by_slug(us_event_slug(ws)))
+        ev = ev.get("event", ev) if isinstance(ev, dict) else {}
+        print("USMKT rules: market=" + json.dumps({k: md.get(k) for k in ("title", "description", "outcome")},
+                                                     default=str)[:1500]
+              + " event=" + str(ev.get("description"))[:1200], flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"USMKT rules: could not read ({describe_exc(e)[:200]})", flush=True)
 
 
 async def engine() -> None:

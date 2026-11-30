@@ -244,8 +244,7 @@ def backtest_suite(wins, cfg_now: Dict[str, Any], presets: List[Dict[str, Any]])
     variants = {}
     for label, change in VARIANTS:
         r = run(wins, {**base, **change})
-        better_both = all(r[h]["pnl"] > ref[h]["pnl"] for h in ("older half", "newer half")) and r["all"]["n"] >= 20
-        r["beats_current_in_both_halves"] = better_both
+        r["beats_current_in_both_halves"] = _beats(r, ref)
         r["change"] = change
         variants[label] = r
     res["variants"] = variants
@@ -254,7 +253,12 @@ def backtest_suite(wins, cfg_now: Dict[str, Any], presets: List[Dict[str, Any]])
 
 
 def _beats(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
-    return all(a[h]["pnl"] > b[h]["pnl"] for h in ("older half", "newer half")) and a["all"]["n"] >= 20
+    """Better in BOTH halves by a real margin: at least 10% of the old result and 10 cents per trade, so noise-level
+    'wins' (which any search finds on random data) don't count."""
+    def margin(h):
+        return max(0.10 * abs(b[h]["pnl"]), 0.10 * max(a[h]["n"], b[h]["n"]), 1.0)
+    return (all(a[h]["pnl"] - b[h]["pnl"] >= margin(h) for h in ("older half", "newer half"))
+            and a["all"]["n"] >= 20)
 
 
 def suggest(wins, base: Dict[str, Any], ref: Dict[str, Any], variants: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -281,7 +285,8 @@ def suggest(wins, base: Dict[str, Any], ref: Dict[str, Any], variants: Dict[str,
         return None
     return {"change": change, "labels": labels, "result": best,
             "current": {h: ref[h] for h in ("all", "older half", "newer half")},
-            "note": "Picked on past rounds and checked on both halves. Past results are not a promise."}
+            "note": ("Picked on past rounds and required to win clearly in both the older and the newer half. It is "
+                     "still fitted to the past: watch the next day of paper trades before trusting it with money.")}
 
 
 # -------------------------------------------------------------------- main ----
