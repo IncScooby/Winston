@@ -857,7 +857,7 @@ def _items(data: Any, key: str) -> list:
 
 def us_series_ids(client: Any) -> List[int]:
     """Series that could hold the 5-minute BTC rounds, best guess first (env PM_US_SERIES_ID overrides)."""
-    if st["us_series"]:
+    if st["us_series"] is not None:
         return st["us_series"]
     env = os.environ.get("PM_US_SERIES_ID", "").strip()
     if env:
@@ -944,7 +944,9 @@ def us_route(ev: Any, ws: int) -> Optional[Dict[str, Any]]:
     text = " ".join(str(ev.get(k, "")) for k in ("title", "slug", "ticker", "description")).lower()
     if "btc" not in text and "bitcoin" not in text:
         return None
-    mk = [m for m in (ev.get("markets") or []) if isinstance(m, dict) and m.get("slug") and not m.get("closed")]
+    mk = [m for m in (ev.get("markets") or []) if isinstance(m, dict) and m.get("slug")]
+    if any(not m.get("closed") for m in mk):  # a round that hasn't opened yet shows its market as closed: keep it
+        mk = [m for m in mk if not m.get("closed")]
     base = {"ws": ws, "event": ev.get("slug"), "title": ev.get("title"), "found": time.time()}
     dirs = [(m, _direction(str(m.get("outcome") or "")) or _direction(str(m.get("title") or ""))) for m in mk]
     if len(mk) == 1:
@@ -974,7 +976,6 @@ def us_find_route(ws: int) -> Dict[str, Any]:
         raise RuntimeError(f"Polymarket US round found but not safe to trade yet: {r['why']}")
     client = get_client()
     sids = us_series_ids(client)
-    sid = sids[0] if sids else None
     attempts = [("event by name", lambda: {"events": [to_plain(client.events.retrieve_by_slug(us_event_slug(ws)))
                                                      .get("event")]}),
                 ("events starting now", lambda: client.events.list({"startTimeMin": _iso(ws - 30),
