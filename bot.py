@@ -24,6 +24,7 @@ Environment variables
 """
 
 import asyncio
+import functools
 import hashlib
 import hmac
 import shutil
@@ -45,12 +46,13 @@ from zoneinfo import ZoneInfo
 
 import requests
 import websockets
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, create_model
 
+import accounts as acc_mod
 import strategy as strat
 
 try:  # live SDK is optional until you flip the switch
@@ -338,14 +340,140 @@ st: Dict[str, Any] = {
     "lab_status": "not run yet", "lab_running": False, "us_scan": None,
     "us_series": None, "us_routes": {}, "us_last_miss": None, "us_crypto_series": None,
     "us_long_is": None, "us_long_votes": [], "us_cmp_ws": None,
+    "logs_shared": [], "chat_shared": [], "last_kind_shared": {}, "prev_quote": None, "prev_ws": None,
+    "user_ws": None, "ctx_lock": None, "mkt_client": None,
 }
+
+
+# ================================================================ ACCOUNTS ==
+# Everyone who signs up gets their own Winston: own settings, presets, paper/live trades, position and exchange keys.
+# Market data (BTC feed, odds, Terry, rounds, the lab) is shared. The owner's Winston lives in the module globals
+# `cfg` / `st`; another person's Winston is swapped into those same globals while the engine or a web request works
+# for them, under one lock (`as_user`), so every existing function works unchanged for every person.
+OWNER = "owner"
+USERS_DIR = DATA_DIR / "users"
+TERMS = json.loads((BASE_DIR / "terms.json").read_text())
+def app_secret() -> str:
+    """Key material for encrypting people's exchange keys: APP_SECRET if set, otherwise a random secret created once
+    and kept on the private data volume (so changing the owner key never locks anyone out)."""
+    env = os.environ.get("APP_SECRET", "").strip()
+    if env:
+        return env
+    p = DATA_DIR / "app_secret.key"
+    try:
+        if p.exists():
+            return p.read_text().strip()
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        val = secrets.token_urlsafe(48)
+        p.write_text(val)
+        os.chmod(p, 0o600)
+        return val
+    except Exception:  # noqa: BLE001
+        return ADMIN_TOKEN_ENV
+
+
+ACC = acc_mod.Accounts(DATA_DIR, app_secret(), TERMS["version"], TERMS["live_risk"]["version"])
+USER_KEYS = ("position", "trades", "win_trades", "win_losses", "side_block", "last_exit_loss", "last_exit_ts",
+             "loss_streak", "pause_until", "decisions", "entry_fails", "entry_block_until", "gates", "eval", "signal",
+             "side_since", "client", "creds", "account", "live_error", "close_fail_ts", "chat", "now_thinking",
+             "last_kind", "my_presets", "cfg_backups", "logs", "lock", "user_ws")
+CTX: Dict[str, Dict[str, Any]] = {OWNER: {}}  # uid -> parked {"cfg", "meta", "st"} (the active one lives in the globals)
+ACTIVE = {"uid": OWNER}
+
+
+def fresh_user_state() -> Dict[str, Any]:
+    return {"position": None, "trades": [], "win_trades": {}, "win_losses": {}, "side_block": {},
+            "last_exit_loss": False, "last_exit_ts": 0.0, "loss_streak": 0, "pause_until": 0.0, "decisions": [],
+            "entry_fails": {}, "entry_block_until": 0.0, "gates": [], "eval": {}, "signal": None,
+            "side_since": {"side": None, "since": 0.0}, "client": None, "creds": None,
+            "account": {"status": "not linked"}, "live_error": "", "close_fail_ts": 0.0, "chat": [],
+            "now_thinking": "Getting ready...", "last_kind": {}, "my_presets": [], "cfg_backups": [], "logs": [],
+            "lock": asyncio.Lock(), "user_ws": None}
+
+
+def user_name(uid: str) -> str:
+    if uid == OWNER:
+        return "owner"
+    u = ACC.get(uid)
+    return u["username"] if u else uid
+
+
+def _swap(uid: str) -> None:
+    cur = ACTIVE["uid"]
+    if uid == cur:
+        return
+    CTX[cur] = {"cfg": dict(cfg), "meta": dict(cfg_meta), "st": {k: st[k] for k in USER_KEYS}}
+    nxt = CTX[uid]
+    cfg.clear()
+    cfg.update(nxt["cfg"])
+    cfg_meta.clear()
+    cfg_meta.update(nxt["meta"])
+    for k in USER_KEYS:
+        st[k] = nxt["st"][k]
+    ACTIVE["uid"] = uid
+
+
+@asynccontextmanager
+async def as_user(uid: str):
+    """Run a block as this person's Winston. Always hands control back to the owner's Winston afterwards."""
+    if uid not in CTX:
+        raise HTTPException(status_code=401, detail="Please log in again.")
+    async with st["ctx_lock"]:
+        _swap(uid)
+        try:
+            yield
+        finally:
+            _swap(OWNER)
+
+
+def user_file(uid: str) -> Path:
+    return USERS_DIR / f"{re.sub(r'[^A-Za-z0-9_-]', '', uid)}.json"
+
+
+def load_user(uid: str) -> None:
+    """Create (or reload) a person's parked Winston from their file."""
+    ust = fresh_user_state()
+    ucfg = {**DEFAULT_CONFIG, "live_trading": False}
+    try:
+        p = user_file(uid)
+        if p.exists():
+            data = json.loads(p.read_text())
+            ust["trades"] = list(data.get("trades", []))[-2000:]
+            ust["my_presets"] = [x for x in data.get("my_presets", []) if isinstance(x, dict)][:30]
+            ust["cfg_backups"] = list(data.get("cfg_backups", []))[-10:]
+            ust["loss_streak"] = int(data.get("loss_streak") or 0)
+            ust["pause_until"] = float(data.get("pause_until") or 0.0)
+            if isinstance(data.get("position"), dict):
+                ust["position"] = data["position"]
+            for k, v in (data.get("config") or {}).items():
+                if k in ucfg and k != "live_trading":
+                    try:
+                        ucfg[k] = clean_value(k, v)
+                    except Exception:  # noqa: BLE001
+                        pass
+    except Exception as e:  # noqa: BLE001
+        print(f"Could not load account {uid}: {e}", flush=True)
+    keys = ACC.load_keys(uid)
+    if keys:
+        ust["creds"] = keys
+    CTX[uid] = {"cfg": ucfg, "meta": {"version": 0, "updated": time.time()}, "st": ust}
 
 
 # ================================================================= HELPERS ==
 def add_log(msg: str) -> None:
+    """A log line for the person whose Winston is active (their own trades, errors, settings)."""
     line = f"[{time.strftime('%H:%M:%S')}] {msg}"
     st["logs"].insert(0, line)
     del st["logs"][80:]
+    who = ACTIVE["uid"]
+    print(line if who == OWNER else f"[{time.strftime('%H:%M:%S')}] @{user_name(who)} {msg}", flush=True)
+
+
+def log_shared(msg: str) -> None:
+    """A log line about the market itself (rounds, odds feed, lab), shown to everyone."""
+    line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+    st["logs_shared"].insert(0, line)
+    del st["logs_shared"][80:]
     print(line, flush=True)
 
 
@@ -355,6 +483,8 @@ def log_event(kind: str, **data: Any) -> None:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         if EVENT_FILE.exists() and EVENT_FILE.stat().st_size > 5_000_000:
             EVENT_FILE.replace(EVENT_FILE.with_suffix(".jsonl.1"))
+        if ACTIVE["uid"] != OWNER:
+            data = {"user": user_name(ACTIVE["uid"]), **data}
         with EVENT_FILE.open("a") as f:
             f.write(json.dumps({"ts": round(time.time(), 3), "kind": kind, **data}, default=str) + "\n")
     except Exception:  # noqa: BLE001
@@ -364,11 +494,12 @@ def log_event(kind: str, **data: Any) -> None:
 def say(who: str, kind: str, text: str, tone: str = "wait") -> None:
     if who == "winston":
         st["now_thinking"] = text
-    if st["last_kind"].get(who) == kind:
+    box, seen = (st["chat"], st["last_kind"]) if who == "winston" else (st["chat_shared"], st["last_kind_shared"])
+    if seen.get(who) == kind:
         return
-    st["last_kind"][who] = kind
-    st["chat"].append({"ts": time.time(), "who": who, "text": text, "tone": tone})
-    del st["chat"][:-80]
+    seen[who] = kind
+    box.append({"ts": time.time(), "who": who, "text": text, "tone": tone})
+    del box[:-80]
 
 
 def think(kind: str, text: str, tone: str = "wait") -> None:
@@ -522,6 +653,8 @@ def set_cfg(key: str, value: Any) -> None:
 
 
 def save_state() -> None:
+    if ACTIVE["uid"] != OWNER:
+        return save_user_state()
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         cur = {**cfg, "live_trading": False}
@@ -537,6 +670,26 @@ def save_state() -> None:
         tmp.replace(STATE_FILE)
     except Exception as e:  # noqa: BLE001
         add_log(f"Could not save state: {e}")
+
+
+def save_user_state() -> None:
+    """The active (non-owner) person's own file: settings, presets, trades, open position."""
+    uid = ACTIVE["uid"]
+    try:
+        USERS_DIR.mkdir(parents=True, exist_ok=True)
+        cur = {**cfg, "live_trading": False}
+        bk = st["cfg_backups"]
+        if not bk or bk[-1]["config"] != cur:
+            bk.append({"ts": int(time.time()), "config": cur})
+            del bk[:-10]
+        payload = {"trades": st["trades"][-2000:], "config": cur, "my_presets": st["my_presets"], "cfg_backups": bk,
+                   "position": st["position"], "loss_streak": st["loss_streak"], "pause_until": st["pause_until"]}
+        p = user_file(uid)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, default=str))
+        tmp.replace(p)
+    except Exception as e:  # noqa: BLE001
+        print(f"Could not save account {uid}: {e}", flush=True)
 
 
 def load_state() -> None:
@@ -573,6 +726,8 @@ def load_state() -> None:
 def creds():
     if st["creds"]:
         return st["creds"]
+    if ACTIVE["uid"] != OWNER:
+        return None  # other people only ever use the keys they linked themselves
     k, s = os.environ.get("POLYMARKET_KEY_ID", ""), os.environ.get("POLYMARKET_SECRET_KEY", "")
     return (k, s) if k and s else None
 
@@ -585,9 +740,16 @@ def live_ready():
     if not POLY_SDK:
         return False, "polymarket-us SDK is not installed"
     if creds() is None:
-        return False, "Polymarket keys are not set (env vars or /account/link)"
-    if not ADMIN_TOKEN_ENV:
-        return False, "set an ADMIN_TOKEN environment variable first"
+        return False, "Polymarket keys are not linked yet"
+    if ACTIVE["uid"] == OWNER:
+        if not ADMIN_TOKEN_ENV:
+            return False, "set an ADMIN_TOKEN environment variable first"
+        return True, "ready"
+    u = ACC.get(ACTIVE["uid"]) or {}
+    if not u.get("live_approved"):
+        return False, "the owner hasn't approved live trading for this account yet"
+    if u.get("live_risk_version") != ACC.live_version:
+        return False, "accept the live-trading risk disclosure first"
     return True, "ready"
 
 
@@ -667,7 +829,7 @@ def ws_reject(kind: str, detail: str, now: float) -> None:
     st["ws_rej"][kind] += 1
     if now - st["diag_last"].get(kind, 0.0) >= 10:
         st["diag_last"][kind] = now
-        add_log(f"ODDS: not using the live order book ({kind}): {detail}")
+        log_shared(f"ODDS: not using the live order book ({kind}): {detail}")
         log_event("odds_reject", reason=kind, detail=detail)
 
 
@@ -824,10 +986,20 @@ def adopt_price_to_beat() -> None:
         return
     st["window_open"], st["basis"] = ptb, ptb - cb0
     st["open_source"], st["partial"] = "terrycalls price-to-beat", False
-    add_log(f"Target {ptb:,.2f} from Terry; basis vs Coinbase {ptb - cb0:+.2f}")
+    log_shared(f"Target {ptb:,.2f} from Terry; basis vs Coinbase {ptb - cb0:+.2f}")
 
 
 # ============================================================ LIVE (SDK) ==
+def market_client():
+    """Client for read-only market data on Polymarket US (shared by everyone; uses the owner's keys when set)."""
+    if st["mkt_client"] is None:
+        k, s_ = os.environ.get("POLYMARKET_KEY_ID", ""), os.environ.get("POLYMARKET_SECRET_KEY", "")
+        if not (k and s_ and POLY_SDK):
+            return get_client()
+        st["mkt_client"] = PolymarketUS(key_id=k, secret_key=s_)
+    return st["mkt_client"]
+
+
 def get_client():
     if st["client"] is None:
         k, s = creds()
@@ -922,12 +1094,12 @@ def learn_long_side(slug: str, ws: int) -> Optional[str]:
     if st["us_long_is"]:
         return st["us_long_is"]
     try:  # the market's own rules say it: "This market will settle to Up if ..." (holding LONG pays on that outcome)
-        md = to_plain(get_client().markets.retrieve_by_slug(slug))
+        md = to_plain(market_client().markets.retrieve_by_slug(slug))
         md = md.get("market", md) if isinstance(md, dict) else {}
         m = re.search(r"will settle to (up|down) if", str(md.get("description", "")), re.I)
         if m:
             st["us_long_is"] = m.group(1).upper()
-            add_log(f"Polymarket US: the market's rules say LONG = {st['us_long_is']}.")
+            log_shared(f"Polymarket US: the market's rules say LONG = {st['us_long_is']}.")
             return st["us_long_is"]
     except Exception:  # noqa: BLE001
         pass
@@ -950,7 +1122,7 @@ def learn_long_side(slug: str, ws: int) -> Optional[str]:
         votes = st["us_long_votes"][-3:]
         if len(votes) >= 2 and len(set(votes)) == 1:
             st["us_long_is"] = verdict
-            add_log(f"Polymarket US: buying LONG on the 5-minute BTC market = buying {verdict} "
+            log_shared(f"Polymarket US: buying LONG on the 5-minute BTC market = buying {verdict} "
                     f"(US {mid * 100:.0f}% vs main feed Up {up * 100:.0f}%, confirmed twice).")  # saved at round end
             return verdict
     return None
@@ -1020,7 +1192,7 @@ def us_find_route(ws: int) -> Dict[str, Any]:
         return r
     if r and not r.get("ok") and time.time() - r.get("found", 0) < 10:
         raise RuntimeError(f"Polymarket US round found but not safe to trade yet: {r['why']}")
-    client = get_client()
+    client = market_client()
     sids = us_series_ids(client)
     attempts = [("event by name", lambda: {"events": [to_plain(client.events.retrieve_by_slug(us_event_slug(ws)))
                                                      .get("event")]}),
@@ -1078,7 +1250,7 @@ def live_slug() -> str:
 
 def us_bbo(slug: str):
     """Best bid / ask of the market's LONG contract on the US exchange."""
-    d = to_plain(get_client().markets.bbo(slug))
+    d = to_plain(market_client().markets.bbo(slug))
     md = d.get("marketData", d) if isinstance(d, dict) else {}
     return _num(md.get("bestBid")), _num(md.get("bestAsk"))
 
@@ -1252,16 +1424,28 @@ def spendable() -> Optional[float]:
 
 
 async def account_task() -> None:
-    """Keeps the balance fresh and pre-warms the live client + the next markets (so entries are instant)."""
+    """Keeps every linked person's balance fresh, and pre-warms the US market lookup (shared) so entries are instant."""
     while True:
-        if linked():
+        for uid in list(CTX):
             try:
-                data = await asyncio.to_thread(fetch_account)
-                st["account"] = {**data, "ts": time.time(), "status": "ok", "error": ""}
-                # look up this round's (and the next round's) US market ahead of time; in paper mode only until
-                # Winston has learned which way the US contract points, so live trading is ready the moment it's on
+                async with as_user(uid):
+                    if linked():
+                        try:
+                            data = await asyncio.to_thread(fetch_account)
+                            st["account"] = {**data, "ts": time.time(), "status": "ok", "error": ""}
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as e:  # noqa: BLE001
+                            st["account"] = {**st["account"], "status": "error", "error": str(e)[:200]}
+                    else:
+                        st["account"] = {"status": "not linked"}
+            except HTTPException:
+                continue
+        if POLY_SDK and (os.environ.get("POLYMARKET_KEY_ID") or any(c.get("st", {}).get("creds") for c in CTX.values())):
+            try:
                 await asyncio.to_thread(us_compare_log)
-                if cfg["live_trading"] or not st["us_long_is"]:
+                any_live = cfg["live_trading"] or any(c.get("cfg", {}).get("live_trading") for c in CTX.values())
+                if any_live or not st["us_long_is"]:
                     ws = window_of(time.time())
                     for w in (ws, ws + WINDOW):
                         if not (st["us_routes"].get(w) or {}).get("ok"):
@@ -1271,10 +1455,8 @@ async def account_task() -> None:
                                 pass
             except asyncio.CancelledError:
                 raise
-            except Exception as e:  # noqa: BLE001
-                st["account"] = {**st["account"], "status": "error", "error": str(e)[:200]}
-        else:
-            st["account"] = {"status": "not linked"}
+            except Exception:  # noqa: BLE001
+                pass
         try:
             await asyncio.wait_for(st["acct_evt"].wait(), ACCOUNT_POLL_SEC)
         except asyncio.TimeoutError:
@@ -1462,7 +1644,7 @@ def log_odds_summary() -> None:
     if not tot:
         return
     parts = ", ".join(f"{k} {v * 100 // tot}%" for k, v in st["src_count"].most_common())
-    add_log(f"Odds last round: {parts} | stream {st['pm_status']}, {len(st['pm_sub'])} tokens subscribed, "
+    log_shared(f"Odds last round: {parts} | stream {st['pm_status']}, {len(st['pm_sub'])} tokens subscribed, "
             f"book rejects {dict(st['ws_rej']) or 'none'}")
     st["src_count"].clear()
     st["ws_rej"].clear()
@@ -1473,13 +1655,15 @@ def end_price(end: int) -> Optional[float]:
     return price_at(end) or hist_price_at(end)
 
 
-async def settle_position(use_quote: bool) -> None:
-    """Settle the open position at the end of ITS round: $1 if it won, $0 if it lost."""
+async def settle_position(final_quote: Optional[Dict[str, Any]]) -> None:
+    """Settle the open position at the end of ITS round: $1 if it won, $0 if it lost. `final_quote` is that round's
+    last market quote when we have it (the best read on the real settlement)."""
     pos = st["position"]
     if pos is None:
         return
     end = pos["window_start"] + WINDOW
-    q = st["last_quote"] or {}
+    q = final_quote or {}
+    use_quote = final_quote is not None
     mid = q.get(pos["side"].lower())
     won = None
     if use_quote and q.get("source") not in (None, "estimated") and mid is not None and (mid >= 0.9 or mid <= 0.1):
@@ -1497,10 +1681,9 @@ async def settle_position(use_quote: bool) -> None:
 
 
 async def on_new_window(ws: int, elapsed: float, btc: float) -> None:
+    """Shared round roll (each person's open position is settled in tick_user)."""
     log_odds_summary()
-    pos = st["position"]
-    if pos is not None and st["window_start"] is not None:
-        await settle_position(use_quote=pos["window_start"] == st["window_start"])
+    st["prev_quote"], st["prev_ws"] = st["last_quote"], st["window_start"]
     st["mid_hist"].clear()  # last round's 95% vs this round's 50% is not a "falling knife"
     end_px = end_price(st["window_start"] + WINDOW) if st["window_start"] is not None else None
     if st["window_start"] is not None and st["window_open"] and not st["partial"] and end_px is not None:
@@ -1511,19 +1694,15 @@ async def on_new_window(ws: int, elapsed: float, btc: float) -> None:
         del st["rounds"][:-200]
         th, tt = strat.track_record(st["rounds"], "terry")
         mh, mt = strat.track_record(st["rounds"], "mom")
-        add_log(f"Round ended {outcome}. Terry {th}/{tt} right lately, Winston's lean {mh}/{mt}.")
+        log_shared(f"Round ended {outcome}. Terry {th}/{tt} right lately, Winston's lean {mh}/{mt}.")
         save_state()
     st["round_terry"], st["round_mom"], st["round_terry_lean"] = None, None, None
     st["window_start"] = ws
-    for d in (st["win_trades"], st["win_losses"], st["side_block"]):
-        for k in [k for k in d if k < ws - 3 * WINDOW]:
-            del d[k]
     st["basis"] = 0.0
-    st["side_since"] = {"side": None, "since": time.time()}
     cb0 = price_at(ws) if elapsed <= 3 else hist_price_at(ws)
     open_price, source, partial = (cb0 if cb0 is not None else btc), "live feed", (cb0 is None and elapsed > 3)
     st["window_open"], st["open_source"], st["partial"] = open_price, source, partial
-    add_log(f"New window {ws}: target {open_price:,.2f} ({source})" + (" - joined late, sitting out" if partial else ""))
+    log_shared(f"New window {ws}: target {open_price:,.2f} ({source})" + (" - joined late, sitting out" if partial else ""))
     say("sys", f"w{ws}", f"New 5-minute window · target ${open_price:,.2f}", "sys")
     adopt_price_to_beat()
 
@@ -1648,11 +1827,11 @@ def record_tick(ts: int, btc: float, q: Dict[str, Any]) -> None:
             pass
 
 
-async def tick() -> None:
+async def tick_shared():
+    """Market bookkeeping shared by everyone. Returns (quote, elapsed, move, ws) or None when the feed is down."""
     now, btc = time.time(), st["btc"]
     if btc is None or now - st["btc_ts"] > 20:
-        think("nofeed", "The BTC price feed is down or stale. I won't trade blind.")
-        return
+        return None
     ts, h = int(now), st["history"]
     new_second = not h or h[-1][0] != ts
     if new_second:
@@ -1664,8 +1843,6 @@ async def tick() -> None:
     elapsed = now - ws
     if st["window_start"] != ws:
         await on_new_window(ws, elapsed, btc)
-    if st["position"] is not None and st["position"]["window_start"] != ws:
-        await settle_position(use_quote=False)
     open_price = st["window_open"]
     move = (btc + st["basis"] - open_price) / open_price * 100.0
     q = get_quote(WINDOW - elapsed, move)
@@ -1679,9 +1856,26 @@ async def tick() -> None:
         total = q["up"] + q["down"]
         st["odds_hist"].append([ts, round(q["up"] / total * 100.0, 1)])
         del st["odds_hist"][:-900]
-    st["signal"] = signal_snapshot(move, WINDOW - elapsed)
     if st["round_mom"] is None and elapsed >= 45 and abs(move) >= cfg["min_btc_move"] and not st["partial"]:
-        st["round_mom"] = "UP" if move > 0 else "DOWN"  # Winston's own lean at 45s, scored when the round ends
+        st["round_mom"] = "UP" if move > 0 else "DOWN"  # the owner's Winston lean at 45s, scored at the round end
+    return q, elapsed, move, ws
+
+
+async def tick_user(q: Dict[str, Any], elapsed: float, move: float, ws: int) -> None:
+    """One person's Winston for this tick: settle, read the signal, then manage or look for an entry."""
+    now = time.time()
+    if st["user_ws"] != ws:  # this person's first tick of a new round
+        pos = st["position"]
+        if pos is not None and pos["window_start"] != ws:
+            await settle_position(st["prev_quote"] if pos["window_start"] == st["prev_ws"] else None)
+        for d in (st["win_trades"], st["win_losses"], st["side_block"]):
+            for k in [k for k in d if k < ws - 3 * WINDOW]:
+                del d[k]
+        st["side_since"] = {"side": None, "since": now}
+        st["user_ws"] = ws
+    if st["position"] is not None and st["position"]["window_start"] != ws:
+        await settle_position(None)
+    st["signal"] = signal_snapshot(move, WINDOW - elapsed)
     lean = "UP" if move >= cfg["min_btc_move"] else "DOWN" if move <= -cfg["min_btc_move"] else None
     if st["side_since"]["side"] != lean:
         st["side_since"] = {"side": lean, "since": now}
@@ -1691,6 +1885,24 @@ async def tick() -> None:
         await manage_position(q, elapsed, move)
     else:
         await consider_entry(q, elapsed, move, res)
+
+
+async def tick() -> None:
+    async with as_user(OWNER):
+        shared = await tick_shared()
+    for uid in list(CTX):
+        try:
+            async with as_user(uid):
+                if shared is None:
+                    think("nofeed", "The BTC price feed is down or stale. I won't trade blind.")
+                else:
+                    await tick_user(*shared)
+        except HTTPException:
+            continue  # account was removed mid-loop
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            print(f"Engine error for {user_name(uid)}: {type(e).__name__}: {e}", flush=True)
 
 
 # =========================================================== BACKGROUND ==
@@ -2020,9 +2232,9 @@ async def run_lab() -> None:
     st["lab_running"], st["lab_status"] = True, "running"
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        presets = PRESET_LIST + st["my_presets"]
-        (DATA_DIR / "lab_input.json").write_text(json.dumps({"config": {**cfg, "live_trading": False},
-                                                            "presets": presets}, default=str))
+        async with as_user(OWNER):  # the lab studies the owner's Winston
+            inp = {"config": {**cfg, "live_trading": False}, "presets": PRESET_LIST + st["my_presets"]}
+        (DATA_DIR / "lab_input.json").write_text(json.dumps(inp, default=str))
         cmd = [sys.executable, str(BASE_DIR / "lab.py"), str(DATA_DIR)]
         if shutil.which("nice"):
             cmd = ["nice", "-n", "15"] + cmd
@@ -2033,12 +2245,12 @@ async def run_lab() -> None:
             print(raw.decode(errors="replace").rstrip()[:900], flush=True)
         rc = await proc.wait()
         st["lab_status"] = f"finished {datetime.now(TZ).strftime('%b %d %H:%M')}" + ("" if rc == 0 else f" (error {rc})")
-        add_log(f"Lab report {st['lab_status']}.")
+        log_shared(f"Lab report {st['lab_status']}.")
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001
         st["lab_status"] = f"failed: {type(e).__name__}: {e}"
-        add_log(f"Lab run failed: {e}")
+        log_shared(f"Lab run failed: {e}")
     finally:
         st["lab_running"] = False
 
@@ -2054,7 +2266,9 @@ async def lab_task() -> None:
 async def us_scan_task() -> None:
     """Once after boot: find this round's Polymarket US market and write the result to the logs (read-only)."""
     await asyncio.sleep(25)
-    if not linked():
+    async with as_user(OWNER):
+        ok = linked()
+    if not ok:
         return
     ws = window_of(time.time())
     try:
@@ -2065,9 +2279,9 @@ async def us_scan_task() -> None:
     st["us_scan"] = res
     print("USMKT route this round: " + json.dumps(res, default=str)[:3000], flush=True)
     try:  # how the US market defines its target and settlement (read once, for the record)
-        md = to_plain(get_client().markets.retrieve_by_slug("cpc-" + us_event_slug(ws)))
+        md = to_plain(market_client().markets.retrieve_by_slug("cpc-" + us_event_slug(ws)))
         md = md.get("market", md) if isinstance(md, dict) else {}
-        ev = to_plain(get_client().events.retrieve_by_slug(us_event_slug(ws)))
+        ev = to_plain(market_client().events.retrieve_by_slug(us_event_slug(ws)))
         ev = ev.get("event", ev) if isinstance(ev, dict) else {}
         print("USMKT rules: market=" + json.dumps({k: md.get(k) for k in ("title", "description", "outcome")},
                                                      default=str)[:1500]
@@ -2078,7 +2292,7 @@ async def us_scan_task() -> None:
 
 async def engine() -> None:
     """Event-driven: wakes on every price / order-book update, with a 250ms heartbeat for timers."""
-    add_log(f"{BOT_NAME}'s 24/7 engine started (paper mode).")
+    log_shared(f"{BOT_NAME}'s 24/7 engine started (paper mode).")
     while True:
         try:
             await asyncio.wait_for(st["evt"].wait(), 0.25)
@@ -2090,7 +2304,7 @@ async def engine() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
-            add_log(f"Engine error: {type(e).__name__}: {e}")
+            log_shared(f"Engine error: {type(e).__name__}: {e}")
             log_event("error", where="engine", error=f"{type(e).__name__}: {e}")
         await asyncio.sleep(0.02)  # coalesce bursts of ticks
 
@@ -2098,9 +2312,14 @@ async def engine() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     st["lock"], st["evt"], st["acct_evt"] = asyncio.Lock(), asyncio.Event(), asyncio.Event()
+    st["ctx_lock"] = asyncio.Lock()
     load_state()
+    for u in ACC.users():
+        load_user(u["id"])
+    if ACC.users():
+        log_shared(f"Loaded {len(ACC.users())} user account(s).")
     for problem in check_schema():
-        add_log(f"SCHEMA PROBLEM: {problem}")
+        log_shared(f"SCHEMA PROBLEM: {problem}")
     say("sys", "boot", f"{BOT_NAME} is online · paper mode", "sys")
     if not ADMIN_TOKEN_ENV:
         print(f"\n*** ADMIN_TOKEN not set. Temporary dashboard password for this run: {ADMIN_TOKEN}\n"
@@ -2122,9 +2341,42 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
 app.add_middleware(GZipMiddleware, minimum_size=1500)  # the dashboard polls every second; compressed it is ~8x smaller
 
 
+def who(token: str) -> str:
+    """Whose Winston this request is for: the owner (admin token) or a logged-in person (session token)."""
+    if token and hmac.compare_digest(token.encode(), ADMIN_TOKEN.encode()):
+        return OWNER
+    uid = ACC.session_uid(token or "")
+    if uid and uid in CTX:
+        return uid
+    raise HTTPException(status_code=401, detail="Please log in.")
+
+
 def require_auth(token: str) -> None:
-    if not hmac.compare_digest((token or "").encode(), ADMIN_TOKEN.encode()):
-        raise HTTPException(status_code=401, detail="Wrong or missing admin token.")
+    """Owner-only endpoints (lab, data export, diagnostics)."""
+    if who(token) != OWNER:
+        raise HTTPException(status_code=403, detail="Only the owner can do that.")
+
+
+def per_user(fn):
+    """Endpoint decorator: run the handler as the caller's own Winston (owner or logged-in person)."""
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        uid = who(kwargs.get("x_admin_token", ""))
+        async with as_user(uid):
+            result = await fn(*args, **kwargs)
+            # copy while this person's Winston is still active: the response is serialized after the swap back,
+            # and `cfg` (and friends) are shared objects whose contents change on every swap
+            if isinstance(result, (dict, list)):
+                result = json.loads(json.dumps(result, default=str))
+            return result
+    return wrapper
+
+
+def client_ip(request: Optional[Request]) -> str:
+    if request is None:
+        return ""
+    fwd = request.headers.get("x-forwarded-for", "")
+    return (fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else ""))[:64]
 
 
 # Built FROM DEFAULT_CONFIG, so a setting can never exist in the bot but be rejected by POST /config.
@@ -2181,6 +2433,14 @@ def markers_view(since: float) -> list:
     if p and p["opened_at"] >= since:
         out.append({"time": int(p["opened_at"]), "kind": "enter", "side": p["side"], "price": p["entry"]})
     return out
+
+
+def me_view() -> Dict[str, Any]:
+    if ACTIVE["uid"] == OWNER:
+        return {"id": OWNER, "username": "owner", "role": "owner", "live_approved": True, "live_risk_accepted": True,
+                "terms_version": ACC.terms_version, "created": None, "needs_terms": False}
+    u = ACC.get(ACTIVE["uid"])
+    return ACC.public(u) if u else {}
 
 
 def balance_view() -> Dict[str, Any]:
@@ -2245,7 +2505,7 @@ def build_state(since: Optional[int] = None, have_rev: str = "") -> Dict[str, An
         "position": position_view(),
         "scoreboard": scoreboard(mode),
         "thinking": st["now_thinking"],
-        "chat": st["chat"][-60:],
+        "chat": sorted(st["chat"][-60:] + st["chat_shared"][-30:], key=lambda m: m["ts"])[-60:],
         "recent_trades": list(reversed(st["trades"][-30:])),
         "markers": markers_view(floor),
         "history_full": full,
@@ -2260,12 +2520,16 @@ def build_state(since: Optional[int] = None, have_rev: str = "") -> Dict[str, An
                  "cooldown_left": round(max(0.0, cfg["reentry_cooldown_sec"] - (now - st["last_exit_ts"])), 1),
                  "loss_streak": st["loss_streak"], "pause_left": round(max(0.0, st["pause_until"] - now), 1),
                  "streak": sk, "last10": sk["last10"]},
-        "logs": st["logs"][:30],
+        "logs": sorted(st["logs"][:30] + st["logs_shared"][:30], reverse=True)[:30],
         "lab": {"status": st["lab_status"], "running": st["lab_running"]},
+        "me": me_view(),
     }
     if have_rev != rev:  # first load, or the schema / presets changed
         out["schema"], out["preset_keys"] = SCHEMA_JSON, PRESET_KEYS
-        out["presets"] = PRESET_LIST + [{**p, "custom": True} for p in st["my_presets"]]
+        built_in = PRESET_LIST if ACTIVE["uid"] == OWNER else [
+            {**p, "label": "Owner's settings", "blurb": "The owner's own settings."} if p["id"] == "mine" else p
+            for p in PRESET_LIST]
+        out["presets"] = built_in + [{**p, "custom": True} for p in st["my_presets"]]
     return out
 
 
@@ -2295,8 +2559,8 @@ async def health():
 
 
 @app.get("/state")
+@per_user
 async def get_state(since: Optional[int] = None, rev: str = "", x_admin_token: str = Header(default="")):
-    require_auth(x_admin_token)
     return build_state(since, rev)
 
 
@@ -2341,8 +2605,8 @@ async def debug_alignment(gamma: bool = True, x_admin_token: str = Header(defaul
 
 
 @app.post("/config")
+@per_user
 async def update_config(update: ConfigUpdate, x_admin_token: str = Header(default="")):
-    require_auth(x_admin_token)
     data = dump(update)
     confirm = data.pop("confirm_live", None)
     try:  # check every value first, so a bad one can't leave half the change applied
@@ -2392,8 +2656,8 @@ class PresetDelete(BaseModel):
 
 
 @app.post("/presets/save")
+@per_user
 async def save_preset(body: PresetSave, x_admin_token: str = Header(default="")):
-    require_auth(x_admin_token)
     name = " ".join(body.name.split())[:24]
     if not name:
         raise HTTPException(status_code=400, detail="Give the preset a name first.")
@@ -2411,17 +2675,17 @@ async def save_preset(body: PresetSave, x_admin_token: str = Header(default=""))
 
 
 @app.post("/presets/delete")
+@per_user
 async def delete_preset(body: PresetDelete, x_admin_token: str = Header(default="")):
-    require_auth(x_admin_token)
     st["my_presets"] = [p for p in st["my_presets"] if p["id"] != body.id]
     save_state()
     return {"status": "success"}
 
 
 @app.get("/live-check")
+@per_user
 async def live_check(x_admin_token: str = Header(default="")):
     """Safe read-only check of the live setup: credentials, balance, this round's market on the exchange. Places NO order."""
-    require_auth(x_admin_token)
     out: Dict[str, Any] = {"live_trading": cfg["live_trading"], "sdk_installed": PolymarketUS is not None}
     ok, reason = live_ready()
     out["live_ready"], out["live_ready_reason"] = ok, reason
@@ -2478,9 +2742,9 @@ async def lab_run(x_admin_token: str = Header(default="")):
 
 
 @app.get("/why")
+@per_user
 async def why(t: int, x_admin_token: str = Header(default="")):
     """The bot's decision at (or just before) second t: what blocked it, with one-tap setting fixes."""
-    require_auth(x_admin_token)
     near = [d for d in st["decisions"] if abs(d["t"] - t) <= 2]
     if not near:
         return {"found": False, "note": "No entry decision was recorded for that second. Winston was probably holding "
@@ -2491,8 +2755,8 @@ async def why(t: int, x_admin_token: str = Header(default="")):
 
 
 @app.post("/cashout")
+@per_user
 async def cashout(x_admin_token: str = Header(default="")):
-    require_auth(x_admin_token)
     pos = st["position"]
     if not pos:
         raise HTTPException(status_code=400, detail="No active position to cash out.")
@@ -2506,8 +2770,8 @@ async def cashout(x_admin_token: str = Header(default="")):
 
 
 @app.post("/manual-trade")
+@per_user
 async def manual_trade(req: ManualTrade, x_admin_token: str = Header(default="")):
-    require_auth(x_admin_token)
     side = norm_side(req.side)
     if side is None:
         raise HTTPException(status_code=400, detail="side must be UP or DOWN.")
@@ -2540,9 +2804,9 @@ async def manual_trade(req: ManualTrade, x_admin_token: str = Header(default="")
 
 
 @app.post("/kill")
+@per_user
 async def kill(x_admin_token: str = Header(default="")):
     """Emergency stop: pause entries, live OFF, and try to flatten any open position."""
-    require_auth(x_admin_token)
     set_cfg("paused", True)
     set_cfg("live_trading", False)
     log_event("kill")
@@ -2555,17 +2819,17 @@ async def kill(x_admin_token: str = Header(default="")):
 
 
 @app.get("/account")
+@per_user
 async def account(x_admin_token: str = Header(default="")):
-    require_auth(x_admin_token)
     st["acct_evt"].set()
     return balance_view()
 
 
 @app.post("/account/link")
+@per_user
 async def account_link(req: LinkAccount, x_admin_token: str = Header(default="")):
     """Link keys at runtime. They are kept in memory only (lost on restart). For a permanent link,
     set POLYMARKET_KEY_ID / POLYMARKET_SECRET_KEY as Railway variables."""
-    require_auth(x_admin_token)
     if not POLY_SDK:
         raise HTTPException(status_code=400, detail="polymarket-us SDK is not installed on this server.")
     old_creds, old_client = st["creds"], st["client"]
@@ -2576,17 +2840,184 @@ async def account_link(req: LinkAccount, x_admin_token: str = Header(default="")
         st["creds"], st["client"] = old_creds, old_client
         raise HTTPException(status_code=400, detail=f"Could not verify those keys: {str(e)[:160]}")
     st["account"] = {**data, "ts": time.time(), "status": "ok", "error": ""}
-    log_event("account_linked")
+    if ACTIVE["uid"] != OWNER:
+        try:
+            ACC.store_keys(ACTIVE["uid"], st["creds"][0], st["creds"][1])  # encrypted at rest
+        except acc_mod.AuthError as e:
+            log_event("account_link_memory_only", reason=str(e))
+    log_event("account_linked", user=user_name(ACTIVE["uid"]))
     return balance_view()
 
 
 @app.post("/account/unlink")
+@per_user
 async def account_unlink(x_admin_token: str = Header(default="")):
-    require_auth(x_admin_token)
     st["creds"], st["client"], st["account"] = None, None, {"status": "not linked"}
+    if ACTIVE["uid"] != OWNER:
+        ACC.clear_keys(ACTIVE["uid"])
     if not creds():
         set_cfg("live_trading", False)
+        save_state()
     return balance_view()
+
+
+# ================================================================ ACCOUNTS API ==
+RESERVED_NAMES = {"owner", "admin", "winston", "root", "support"}
+
+
+class SignUp(BaseModel):
+    username: str
+    password: str
+    email: str = ""
+    accept_terms: bool = False
+    terms_version: str = ""
+    remember: bool = True
+
+
+class LogIn(BaseModel):
+    username: str
+    password: str
+    remember: bool = True
+
+
+class Version(BaseModel):
+    version: str
+
+
+class Approve(BaseModel):
+    id: str
+    approved: bool
+
+
+class UserId(BaseModel):
+    id: str
+
+
+def auth_fail(e: "acc_mod.AuthError"):
+    raise HTTPException(status_code=e.status, detail=str(e))
+
+
+@app.get("/terms")
+async def terms():
+    return TERMS
+
+
+@app.post("/auth/signup")
+async def auth_signup(req: SignUp, request: Request):
+    if req.username.strip().lower() in RESERVED_NAMES:
+        raise HTTPException(status_code=400, detail="That username is reserved. Pick another.")
+    try:
+        tok, exp, u = await asyncio.to_thread(ACC.signup, req.username, req.password, req.email, req.accept_terms,
+                                              req.terms_version, req.remember, client_ip(request))
+    except acc_mod.AuthError as e:
+        auth_fail(e)
+    load_user(u["id"])
+    log_shared(f"NEW SIGN-UP: {u['username']} ({u.get('email') or 'no email'}) - {len(ACC.users())} account(s) now.")
+    log_event("signup", user=u["username"], uid=u["id"])
+    asyncio.create_task(asyncio.to_thread(lambda: print(acc_mod.notify_signup(u, len(ACC.users())), flush=True)))
+    return {"token": tok, "expires": exp, "user": ACC.public(u)}
+
+
+@app.post("/auth/login")
+async def auth_login(req: LogIn, request: Request):
+    try:
+        tok, exp, u = await asyncio.to_thread(ACC.login, req.username, req.password, req.remember, client_ip(request))
+    except acc_mod.AuthError as e:
+        auth_fail(e)
+    if u["id"] not in CTX:
+        load_user(u["id"])
+    return {"token": tok, "expires": exp, "user": ACC.public(u)}
+
+
+@app.post("/auth/logout")
+async def auth_logout(x_admin_token: str = Header(default="")):
+    ACC.logout(x_admin_token)
+    return {"status": "ok"}
+
+
+@app.get("/auth/me")
+@per_user
+async def auth_me(x_admin_token: str = Header(default="")):
+    me = me_view()
+    return {"user": me, "terms_current": ACC.terms_version, "needs_terms": me.get("needs_terms", False)}
+
+
+@app.post("/auth/accept-terms")
+@per_user
+async def auth_accept_terms(req: Version, request: Request, x_admin_token: str = Header(default="")):
+    if ACTIVE["uid"] != OWNER:
+        try:
+            ACC.accept_terms(ACTIVE["uid"], req.version, client_ip(request))
+        except acc_mod.AuthError as e:
+            auth_fail(e)
+    return {"status": "ok"}
+
+
+@app.post("/auth/accept-live-risk")
+@per_user
+async def auth_accept_live(req: Version, x_admin_token: str = Header(default="")):
+    if ACTIVE["uid"] != OWNER:
+        try:
+            ACC.accept_live_risk(ACTIVE["uid"], req.version)
+        except acc_mod.AuthError as e:
+            auth_fail(e)
+        log_event("live_risk_accepted", user=user_name(ACTIVE["uid"]))
+    return {"status": "ok"}
+
+
+def user_row(u: Dict[str, Any]) -> Dict[str, Any]:
+    c = CTX.get(u["id"]) or {}
+    trades = (c.get("st") or {}).get("trades", [])
+    pnl = {m: round(sum(t["pnl"] for t in trades if t.get("mode") == m), 2) for m in ("paper", "live")}
+    return {"id": u["id"], "username": u["username"], "email": u.get("email", ""), "created": u.get("created"),
+            "last_login": u.get("last_login"), "live_approved": bool(u.get("live_approved")),
+            "live_risk_accepted": u.get("live_risk_version") == ACC.live_version, "has_keys": bool(u.get("keys")),
+            "mode": "live" if (c.get("cfg") or {}).get("live_trading") else "paper",
+            "pnl_paper": pnl["paper"], "pnl_live": pnl["live"], "trades": len(trades)}
+
+
+@app.get("/owner/users")
+async def owner_users(x_admin_token: str = Header(default="")):
+    if who(x_admin_token) != OWNER:
+        raise HTTPException(status_code=403, detail="Only the owner can see accounts.")
+    async with as_user(OWNER):  # everyone else is parked, so their numbers are stable to read
+        rows = [user_row(u) for u in sorted(ACC.users(), key=lambda x: x.get("created") or 0, reverse=True)]
+    return {"users": rows}
+
+
+@app.post("/owner/users/approve")
+async def owner_approve(req: Approve, x_admin_token: str = Header(default="")):
+    if who(x_admin_token) != OWNER:
+        raise HTTPException(status_code=403, detail="Only the owner can approve live trading.")
+    async with as_user(OWNER):
+        try:
+            ACC.set_live(req.id, req.approved)
+        except acc_mod.AuthError as e:
+            auth_fail(e)
+        c = CTX.get(req.id)
+        if not req.approved and c and c["cfg"].get("live_trading"):
+            c["cfg"]["live_trading"] = False  # approval withdrawn: back to paper right away
+        log_shared(f"Owner {'approved' if req.approved else 'removed'} live trading for {user_name(req.id)}.")
+    return {"status": "ok"}
+
+
+@app.post("/owner/users/delete")
+async def owner_delete(req: UserId, x_admin_token: str = Header(default="")):
+    if who(x_admin_token) != OWNER:
+        raise HTTPException(status_code=403, detail="Only the owner can remove accounts.")
+    async with as_user(OWNER):
+        name = user_name(req.id)
+        try:
+            ACC.delete(req.id)
+        except acc_mod.AuthError as e:
+            auth_fail(e)
+        CTX.pop(req.id, None)
+        try:
+            user_file(req.id).unlink()
+        except FileNotFoundError:
+            pass
+        log_shared(f"Owner removed the account {name}.")
+    return {"status": "ok"}
 
 
 if __name__ == "__main__":

@@ -1,0 +1,68 @@
+{
+  "version": "2026-11-30",
+  "title": "Winston Terms of Use and Risk Disclosure",
+  "sections": [
+    {"h": "1. What Winston is", "p": [
+      "Winston is an experimental software tool that watches Polymarket's 5-minute Bitcoin Up/Down markets and can place simulated (paper) trades, and, only where described below, real trades on an account that you own and control.",
+      "Winston is provided by its owner as a personal project. It is not a broker, exchange, investment adviser, commodity trading advisor or fiduciary, and nothing it shows is financial, investment, legal or tax advice."
+    ]},
+    {"h": "2. Who may use it", "p": [
+      "You must be at least 18 years old and legally allowed to use prediction markets where you live. You are responsible for following the laws that apply to you and the rules of any exchange you connect, including Polymarket's terms of service.",
+      "Do not use Winston if you are in a place where using it, or the markets it trades, is not allowed."
+    ]},
+    {"h": "3. Risk of loss", "p": [
+      "Trading prediction markets is risky. Prices can move against you within seconds, orders can fill at worse prices than shown, and a position can lose its entire value.",
+      "Past results, paper results, backtests, replays and any statistic Winston displays do not predict future results. Paper results in particular do not include every real-world cost or delay.",
+      "Only use money you can afford to lose completely."
+    ]},
+    {"h": "4. No guarantees", "p": [
+      "Winston is provided \"as is\" and \"as available\", without warranties of any kind, express or implied, including fitness for a particular purpose, accuracy, availability or freedom from errors.",
+      "The software, the data feeds it relies on (including third-party signals) and the exchanges it connects to can be wrong, slow, unavailable or changed at any time. Winston may miss trades, place unwanted trades or fail to exit a position."
+    ]},
+    {"h": "5. Your account and keys", "p": [
+      "You are responsible for keeping your Winston password private and for everything done through your Winston login.",
+      "If you link an exchange account, you do so by choice. Your keys are stored encrypted on the server and used only to operate your own Winston. You can unlink them at any time. Use keys with the least access needed and never share keys that can withdraw funds.",
+      "You are responsible for confirming that your exchange allows its API keys to be used with automated software."
+    ]},
+    {"h": "6. Your information", "p": [
+      "Winston stores your username, a scrambled (hashed) version of your password, the email address you choose to give, the times you sign up, log in and accept these terms, your settings and your trade history.",
+      "The owner receives an email when you sign up. Your information is not sold. You can ask the owner to delete your account and data."
+    ]},
+    {"h": "7. Limitation of liability", "p": [
+      "To the fullest extent permitted by law, the owner of Winston is not liable for any trading losses, lost profits, or indirect, incidental, special or consequential damages arising from your use of Winston, even if told such damages are possible.",
+      "To the extent any liability cannot be excluded, it is limited to the amount you paid to use Winston in the 12 months before the claim (which may be zero)."
+    ]},
+    {"h": "8. Your responsibility to the owner", "p": [
+      "You agree to cover any claims, losses or costs (including reasonable legal fees) that the owner faces because of your use of Winston, your trades, or your breaking these terms or any law or exchange rule."
+    ]},
+    {"h": "9. Suspension and changes", "p": [
+      "The owner may pause, limit or end your access, switch off live trading for any account, or change or stop Winston at any time, with or without notice.",
+      "These terms may change. When they do, you will be asked to accept the new version before continuing."
+    ]},
+    {"h": "10. General", "p": [
+      "These terms are governed by the laws of the State of Washington, USA, without regard to conflict-of-law rules. If part of these terms can't be enforced, the rest still applies.",
+      "By creating an account you confirm that you have read, understood and agree to these terms."
+    ]}
+  ],
+  "live_risk": {
+    "version": "2026-11-30",
+    "title": "Live Trading Risk Disclosure and Authorization",
+    "sections": [
+      {"h": "Real money", "p": [
+        "Live mode places real orders with real money on the exchange account you linked. Every order is yours: your account, your funds, your gains and your losses.",
+        "You can lose your whole stake on any trade, and losses can repeat quickly. Daily loss limits and stops reduce risk but do not remove it, and they can fail."
+      ]},
+      {"h": "What you authorize", "p": [
+        "By turning on live mode you authorize Winston to place, change and cancel orders on your linked account automatically, using the settings you chose, until you turn live mode off, unlink your keys, or the owner switches it off.",
+        "You are responsible for watching your account, your settings and your open positions."
+      ]},
+      {"h": "Known limits", "p": [
+        "Winston's signals come from the main Polymarket feed, while live orders go to Polymarket US, whose markets can be priced and settled differently (for example on a one-minute average of a different price index). Fills can be partial, late or worse than shown.",
+        "Outages of Winston, its host, its data sources or the exchange can leave positions open."
+      ]},
+      {"h": "Your confirmations", "p": [
+        "You confirm that you are allowed to trade these markets where you live, that your exchange permits using your API keys with this software, that you have read the Terms of Use, and that the owner of Winston is not responsible for your trading results."
+      ]}
+    ]
+  }
+}

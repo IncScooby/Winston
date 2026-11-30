@@ -2,3 +2,11 @@ __pycache__/
 *.pyc
 h_data/
 *.tmp
+app_secret.key
+users.json
+users/
+desk_state.json
+events.jsonl*
+ticks.jsonl*
+lab_report.json
+lab_input.json
