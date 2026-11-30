@@ -330,7 +330,7 @@ st: Dict[str, Any] = {
     "src_count": Counter(), "ws_reason": "starting", "ws_rej": Counter(), "diag_last": {},
     "lock": None, "evt": None, "acct_evt": None,
     "lab_status": "not run yet", "lab_running": False, "us_scan": None,
-    "us_series": None, "us_routes": {}, "us_last_miss": None,
+    "us_series": None, "us_routes": {}, "us_last_miss": None, "us_crypto_series": None,
 }
 
 
@@ -854,19 +854,30 @@ def _items(data: Any, key: str) -> list:
     return data if isinstance(data, list) else []
 
 
-def us_series_id(client: Any) -> Optional[int]:
+def us_series_ids(client: Any) -> List[int]:
+    """Series that could hold the 5-minute BTC rounds, best guess first (env PM_US_SERIES_ID overrides)."""
     if st["us_series"]:
         return st["us_series"]
     env = os.environ.get("PM_US_SERIES_ID", "").strip()
     if env:
-        st["us_series"] = int(env)
+        st["us_series"] = [int(x) for x in env.split(",") if x.strip()]
         return st["us_series"]
+    scored = []
+    allc = []
     for srs in _items(client.series.list(), "series"):
-        if isinstance(srs, dict) and (str(srs.get("slug", "")).lower() == "btc"
-                                      or str(srs.get("title", "")).strip().lower() == "bitcoin"):
-            st["us_series"] = int(srs["id"])
-            return st["us_series"]
-    return None
+        if not isinstance(srs, dict) or srs.get("id") is None:
+            continue
+        t = f"{srs.get('slug', '')} {srs.get('title', '')}".lower()
+        crypto = any(w in t for w in ("btc", "bitcoin", "crypto"))
+        if crypto:
+            allc.append({"id": srs.get("id"), "slug": srs.get("slug"), "title": srs.get("title")})
+            score = (2 if any(w in t for w in ("5m", "5 min", "5-min", "five")) else 0) + \
+                    (2 if any(w in t for w in ("up or down", "updown", "up-down", "up/down")) else 0) + \
+                    (1 if ("btc" in t or "bitcoin" in t) else 0)
+            scored.append((score, int(srs["id"])))
+    st["us_crypto_series"] = allc
+    st["us_series"] = [i for _, i in sorted(scored, key=lambda x: -x[0])]
+    return st["us_series"]
 
 
 def _direction(text: str) -> Optional[str]:
@@ -918,18 +929,20 @@ def us_find_route(ws: int) -> Dict[str, Any]:
     if r and r.get("ok"):
         return r
     client = get_client()
-    sid = us_series_id(client)
-    attempts = []
-    if sid:
-        attempts += [("events by time", lambda: client.events.list({"seriesId": [sid], "startTimeMin": _iso(ws - 60),
-                                                                     "startTimeMax": _iso(ws + 60), "limit": 25})),
-                     ("open events", lambda: client.events.list({"seriesId": [sid], "active": True, "closed": False,
-                                                                  "limit": 100})),
-                     ("search in series", lambda: client.search.query({"query": "bitcoin", "seriesIds": [sid],
-                                                                       "status": "active", "limit": 50}))]
-    attempts.append(("search", lambda: client.search.query({"query": "bitcoin up or down", "status": "active",
-                                                            "limit": 50})))
-    seen, errs, sample, bad = 0, [], [], None
+    sids = us_series_ids(client)
+    sid = sids[0] if sids else None
+    attempts = [("events starting now", lambda: client.events.list({"startTimeMin": _iso(ws - 30),
+                                                                    "startTimeMax": _iso(ws + 30), "limit": 100})),
+                ("events ending now", lambda: client.events.list({"endDateMin": _iso(ws + WINDOW - 30),
+                                                                  "endDateMax": _iso(ws + WINDOW + 30), "limit": 100}))]
+    if sids:
+        attempts += [("crypto series by time", lambda: client.events.list({"seriesId": sids, "startTimeMin": _iso(ws - 60),
+                                                                            "startTimeMax": _iso(ws + 60), "limit": 50})),
+                     ("crypto series open", lambda: client.events.list({"seriesId": sids, "active": True,
+                                                                         "closed": False, "limit": 100}))]
+    attempts += [("search up or down", lambda: client.search.query({"query": "up or down", "limit": 50})),
+                 ("search bitcoin", lambda: client.search.query({"query": "bitcoin", "limit": 50}))]
+    seen, errs, sample, bad, per = 0, [], [], None, {}
     for name, fn in attempts:
         try:
             evs = _items(fn(), "events")
@@ -937,6 +950,8 @@ def us_find_route(ws: int) -> Dict[str, Any]:
             errs.append(f"{name}: {describe_exc(e)[:160]}")
             continue
         seen += len(evs)
+        per[name] = {"n": len(evs), "first": [f"{e.get('slug')} | {e.get('startTime')} - {e.get('endTime')}"
+                                              for e in evs[:4] if isinstance(e, dict)]}
         for ev in evs:
             route = us_route(ev, ws)
             if route and route.get("ok"):
@@ -948,11 +963,12 @@ def us_find_route(ws: int) -> Dict[str, Any]:
                 bad = route
             elif isinstance(ev, dict) and len(sample) < 3 and ("btc" in json.dumps(ev, default=str).lower()):
                 sample.append(event_summary(ev))
-    st["us_last_miss"] = {"ws": ws, "series_id": sid, "events_checked": seen, "errors": errs, "sample": sample,
-                          "unclear": bad}
+    st["us_last_miss"] = {"ws": ws, "series_ids": sids, "crypto_series": st.get("us_crypto_series"),
+                          "events_checked": seen, "errors": errs, "sample": sample, "unclear": bad,
+                          "per_attempt": per}
     if bad:
         raise RuntimeError(f"Polymarket US round found but not safe to trade: {bad['why']}")
-    raise RuntimeError(f"no Polymarket US BTC 5-minute market found for this round (series {sid}, "
+    raise RuntimeError(f"no Polymarket US BTC 5-minute market found for this round (series {sids}, "
                        f"{seen} events checked" + (f"; {errs[0]}" if errs else "") + ")")
 
 

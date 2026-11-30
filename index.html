@@ -209,7 +209,7 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 .why .mu{display:block;margin-top:6px}
 [data-theme=vice] .why{background:rgba(24,8,44,.97);border-color:var(--hot);box-shadow:0 0 26px #ff3d9a44}
 .m>*{min-width:0}.lab{max-width:100%;margin:0 0 10px;padding:10px 12px;border:1px solid var(--ln2);border-radius:10px;background:var(--pn2)}
-.lab h4{margin:12px 0 4px;font-size:13px}.lab .lt{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.lab h4{margin:12px 0 4px;font-size:13px}.lab .sug{margin:10px 0;padding:8px 10px;border:1px solid var(--ln2);border-radius:8px}.lab .sug ul{margin:6px 0 8px 18px;padding:0;font-size:13px}.lab .lt{overflow-x:auto;-webkit-overflow-scrolling:touch}
 .lab table{border-collapse:collapse;font:12px var(--mono);white-space:nowrap}.lab td,.lab th{padding:3px 8px;text-align:right;border-bottom:1px solid var(--ln2)}
 .lab td:first-child,.lab th:first-child{text-align:left}.lab tr.hi td{background:rgba(80,220,160,.12)}.lab .row{gap:8px;flex-wrap:wrap;align-items:center}
 </style></head><body>
@@ -518,8 +518,15 @@ async function showLab(){const o=$("labOut");o.hidden=false;o.innerHTML='<p clas
    if(R.lag){const L=R.lag;h+=`<h4>How fast the odds follow BTC</h4><p class="hint">Strongest reaction ${L.peak_lag_sec}s after a BTC move (${L.samples.toLocaleString()} samples). ${esc(L.meaning)}</p>`}
    if(R.backtest){const bt=R.backtest,main={};for(const k in bt)if(k!=="variants")main[k]=bt[k];
     const vs={};for(const k in bt.variants){vs[k]={...bt.variants[k],_hi:bt.variants[k].beats_current_in_both_halves}}
+    const sg=bt.suggestion;delete main.suggestion;
+    if(sg){const lab=k=>((SC&&SC.schema||[]).find(c=>c.key===k)||{}).label||k,cur=S&&S.config||{};
+     h+=`<div class="sug"><h4>Lab suggestion</h4><p class="hint">${esc(sg.labels.join(" + "))}. Replayed P&L ${usd(sg.result.all.pnl)} vs ${usd(sg.current.all.pnl)} with your current settings (older half ${usd(sg.result["older half"].pnl)}, newer half ${usd(sg.result["newer half"].pnl)}).</p><ul>${Object.entries(sg.change).map(([k,v])=>`<li>${esc(lab(k))}: ${esc(String(cur[k]))} → <b>${esc(String(v))}</b></li>`).join("")}</ul><button class="btn" id="sugApply">Apply these settings</button><p class="hint">${esc(sg.note)}</p></div>`}
+    else h+='<p class="hint">Lab suggestion: none yet. No change beat your current settings in both halves of the data.</p>';
     h+=labTable("Replay of the recorded market (win shows actual / needed to break even)",main,RCOL)+labTable("One change at a time to your current settings (highlighted = better in both halves)",vs,RCOL)}
    h+=`<p class="hint">${esc(R.limits||"")}</p>`;o.innerHTML=h}
+  const sa=$("sugApply");if(sa)sa.onclick=async()=>{const sg=R.backtest.suggestion;
+   if(S.config.live_trading&&!confirm("LIVE mode is on. Apply the lab's settings?"))return;
+   try{const rr=await post("/config",sg.change);CV=Math.max(CV,rr.config_version||0);built=false;toast("Lab settings applied");tick()}catch(e){toast(e.message,true)}};
   $("labRun").onclick=async()=>{try{await post("/lab/run");toast("Lab started. Check back in a few minutes.")}catch(e){toast(e.message,true)}}}
  catch(e){o.innerHTML='<p class="hint">Could not load the lab report: '+esc(e.message)+'</p>'}}
 $("labBtn").onclick=showLab;

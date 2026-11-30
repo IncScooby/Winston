@@ -249,7 +249,39 @@ def backtest_suite(wins, cfg_now: Dict[str, Any], presets: List[Dict[str, Any]])
         r["change"] = change
         variants[label] = r
     res["variants"] = variants
+    res["suggestion"] = suggest(wins, base, ref, variants)
     return res
+
+
+def _beats(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    return all(a[h]["pnl"] > b[h]["pnl"] for h in ("older half", "newer half")) and a["all"]["n"] >= 20
+
+
+def suggest(wins, base: Dict[str, Any], ref: Dict[str, Any], variants: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Greedy combination of the one-at-a-time winners: add the best change first, then each further change only if
+    the combination still beats the previous step in BOTH halves. Returns None when nothing survives."""
+    groups: Dict[frozenset, Any] = {}
+    for label, r in variants.items():
+        if not r["beats_current_in_both_halves"]:
+            continue
+        key = frozenset(r["change"])
+        if key not in groups or r["all"]["pnl"] > groups[key][1]["all"]["pnl"]:
+            groups[key] = (label, r)
+    order = sorted(groups.values(), key=lambda x: -x[1]["all"]["pnl"])
+    change: Dict[str, Any] = {}
+    labels: List[str] = []
+    best = ref
+    for label, r in order[:6]:
+        trial = {**change, **r["change"]}
+        res = run(wins, {**base, **trial}) if change else r
+        if _beats(res, best):
+            change, best = trial, res
+            labels.append(label)
+    if not change:
+        return None
+    return {"change": change, "labels": labels, "result": best,
+            "current": {h: ref[h] for h in ("all", "older half", "newer half")},
+            "note": "Picked on past rounds and checked on both halves. Past results are not a promise."}
 
 
 # -------------------------------------------------------------------- main ----
@@ -291,12 +323,19 @@ def main() -> None:
         presets = [x for x in inp.get("presets", []) if isinstance(x, dict)]
         report["backtest"] = bt = backtest_suite(wins, cfg_now, presets)
         for name, r in bt.items():
-            if name == "variants":
+            if name in ("variants", "suggestion"):
                 continue
             a = r["all"]
             say(f"replay {name}: n{a['n']} win {a['win_rate']}% (needs {a['breakeven_wr']}%) ROI {a['roi_pct']:+.2f}% "
                 f"P&L ${a['pnl']:+.0f} dd ${a['max_dd']:.0f} | halves ${r['older half']['pnl']:+.0f}/${r['newer half']['pnl']:+.0f} "
                 f"| exits {r['exits']}")
+        sg = bt.get("suggestion")
+        if sg:
+            say(f"SUGGESTION {sg['change']} ({', '.join(sg['labels'])}): P&L ${sg['result']['all']['pnl']:+.0f} vs current "
+                f"${sg['current']['all']['pnl']:+.0f}, halves ${sg['result']['older half']['pnl']:+.0f}/"
+                f"${sg['result']['newer half']['pnl']:+.0f}")
+        else:
+            say("SUGGESTION none: no change beat the current settings in both halves")
         for label, r in bt["variants"].items():
             a = r["all"]
             say(f"  variant {label}: n{a['n']} win {a['win_rate']}% ROI {a['roi_pct']:+.2f}% P&L ${a['pnl']:+.0f} "
