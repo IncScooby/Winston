@@ -38,7 +38,7 @@ from collections import Counter, deque
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
 import requests
@@ -1923,6 +1923,44 @@ async def delete_preset(body: PresetDelete, x_admin_token: str = Header(default=
     return {"status": "success"}
 
 
+def discover_us_markets() -> Dict[str, Any]:
+    """Read-only: ask the US exchange what BTC / 5-minute markets it actually lists, so we can find the right slug."""
+    res: Dict[str, Any] = {}
+    try:
+        client = get_client()
+    except Exception as e:  # noqa: BLE001
+        return {"error": describe_exc(e)}
+    res["client_parts"] = [a for a in dir(client) if not a.startswith("_")][:30]
+    res["market_methods"] = [a for a in dir(getattr(client, "markets", None)) if not a.startswith("_")][:30]
+    seen: List[Dict[str, Any]] = []
+    attempts = [("markets", "list", {"limit": 100}), ("markets", "list", {}),
+                ("events", "list", {"limit": 100}), ("events", "list", {}),
+                ("markets", "search", {"query": "bitcoin"}), ("search", "query", {"query": "bitcoin"})]
+    for part, meth, kw in attempts:
+        fn = getattr(getattr(client, part, None), meth, None)
+        if not callable(fn):
+            continue
+        try:
+            data = to_plain(fn(**kw))
+        except Exception as e:  # noqa: BLE001
+            res[f"{part}.{meth}_error"] = describe_exc(e)
+            continue
+        items = data if isinstance(data, list) else (next((v for v in data.values() if isinstance(v, list)), []) if isinstance(data, dict) else [])
+        res[f"{part}.{meth}_count"] = len(items)
+        for it in items:
+            if isinstance(it, dict):
+                txt = json.dumps(it, default=str).lower()
+                if "btc" in txt or "bitcoin" in txt:
+                    seen.append({k: it.get(k) for k in ("slug", "question", "title", "ticker", "endDate", "closed", "active") if k in it})
+        if items and not seen:
+            res["sample_slugs"] = [str(i.get("slug")) for i in items[:8] if isinstance(i, dict)]
+        break_ok = bool(items)
+        if break_ok:
+            break
+    res["btc_matches"] = seen[:15]
+    return res
+
+
 @app.get("/live-check")
 async def live_check(x_admin_token: str = Header(default="")):
     """Safe read-only check of the live setup: credentials, balance, this round's market on the exchange. Places NO order."""
@@ -1950,6 +1988,8 @@ async def live_check(x_admin_token: str = Header(default="")):
     except Exception as e:  # noqa: BLE001
         out["market_found"] = False
         out["market_error"] = describe_exc(e)
+    if not out.get("market_found"):
+        out["discovery"] = await asyncio.to_thread(discover_us_markets)
     try:
         out["account"] = await asyncio.to_thread(fetch_account)
     except Exception as e:  # noqa: BLE001
