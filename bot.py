@@ -331,6 +331,7 @@ st: Dict[str, Any] = {
     "lock": None, "evt": None, "acct_evt": None,
     "lab_status": "not run yet", "lab_running": False, "us_scan": None,
     "us_series": None, "us_routes": {}, "us_last_miss": None, "us_crypto_series": None,
+    "us_long_is": None, "us_long_votes": [],
 }
 
 
@@ -894,6 +895,45 @@ def event_summary(ev: Dict[str, Any]) -> Dict[str, Any]:
                         if isinstance(m, dict)][:4]}
 
 
+def us_event_slug(ws: int) -> str:
+    """The US exchange names rounds by their UTC start, e.g. btc-updown-5m-2026-11-30-0440z."""
+    return "btc-updown-5m-" + datetime.fromtimestamp(ws, timezone.utc).strftime("%Y-%m-%d-%H%M") + "z"
+
+
+def learn_long_side(slug: str, ws: int) -> Optional[str]:
+    """Is buying LONG on this market the same as buying Up? Its market has no outcome label, so compare its price with
+    the main Polymarket feed for the SAME round. Only a clear-cut round (Up at 62%+ or 38%- on both venues) decides.
+    Learned once per run (all rounds share the convention); PM_US_LONG_IS=UP or DOWN overrides."""
+    env = os.environ.get("PM_US_LONG_IS", "").strip().upper()
+    if env in ("UP", "DOWN"):
+        return env
+    if st["us_long_is"]:
+        return st["us_long_is"]
+    q = st["last_quote"] or {}
+    if st["window_start"] != ws or q.get("source") in (None, "estimated") or q.get("up") is None:
+        return None
+    up = q["up"] / max(1e-9, q["up"] + q["down"])
+    if abs(up - 0.5) < 0.12:
+        return None
+    try:
+        bid, ask = us_bbo(slug)
+    except Exception:  # noqa: BLE001
+        return None
+    if bid is None or ask is None or ask - bid > 0.15:
+        return None
+    mid = (bid + ask) / 2
+    verdict = "UP" if abs(mid - up) <= 0.08 else "DOWN" if abs(mid - (1 - up)) <= 0.08 else None
+    if verdict:
+        st["us_long_votes"].append(verdict)
+        votes = st["us_long_votes"][-3:]
+        if len(votes) >= 2 and len(set(votes)) == 1:
+            st["us_long_is"] = verdict
+            add_log(f"Polymarket US: buying LONG on the 5-minute BTC market = buying {verdict} "
+                    f"(US {mid * 100:.0f}% vs main feed Up {up * 100:.0f}%, confirmed twice).")
+            return verdict
+    return None
+
+
 def us_route(ev: Any, ws: int) -> Optional[Dict[str, Any]]:
     """If this US event is the BTC 5-minute round that starts at ws: which market + instrument buys UP and DOWN."""
     if not isinstance(ev, dict):
@@ -909,6 +949,8 @@ def us_route(ev: Any, ws: int) -> Optional[Dict[str, Any]]:
     dirs = [(m, _direction(str(m.get("outcome") or "")) or _direction(str(m.get("title") or ""))) for m in mk]
     if len(mk) == 1:
         m, d = dirs[0]
+        if d is None and "updown" in str(m.get("slug", "")).replace("-", ""):
+            d = learn_long_side(m["slug"], ws)  # unlabeled Up/Down market: learn which way LONG points
         if d is None:
             return {**base, "ok": False, "why": f"can't tell whether market {m['slug']} is Up or Down "
                                                  f"(outcome {m.get('outcome')!r}, title {m.get('title')!r})",
@@ -928,10 +970,14 @@ def us_find_route(ws: int) -> Dict[str, Any]:
     r = st["us_routes"].get(ws)
     if r and r.get("ok"):
         return r
+    if r and not r.get("ok") and time.time() - r.get("found", 0) < 10:
+        raise RuntimeError(f"Polymarket US round found but not safe to trade yet: {r['why']}")
     client = get_client()
     sids = us_series_ids(client)
     sid = sids[0] if sids else None
-    attempts = [("events starting now", lambda: client.events.list({"startTimeMin": _iso(ws - 30),
+    attempts = [("event by name", lambda: {"events": [to_plain(client.events.retrieve_by_slug(us_event_slug(ws)))
+                                                     .get("event")]}),
+                ("events starting now", lambda: client.events.list({"startTimeMin": _iso(ws - 30),
                                                                     "startTimeMax": _iso(ws + 30), "limit": 100})),
                 ("events ending now", lambda: client.events.list({"endDateMin": _iso(ws + WINDOW - 30),
                                                                   "endDateMax": _iso(ws + WINDOW + 30), "limit": 100}))]
@@ -961,8 +1007,12 @@ def us_find_route(ws: int) -> Dict[str, Any]:
                 return route
             if route:
                 bad = route
-            elif isinstance(ev, dict) and len(sample) < 3 and ("btc" in json.dumps(ev, default=str).lower()):
+                st["us_routes"][ws] = route  # remembered for 10s so retries don't hammer the exchange
+                break
+            if isinstance(ev, dict) and len(sample) < 3 and ("btc" in json.dumps(ev, default=str).lower()):
                 sample.append(event_summary(ev))
+        if bad:
+            break
     st["us_last_miss"] = {"ws": ws, "series_ids": sids, "crypto_series": st.get("us_crypto_series"),
                           "events_checked": seen, "errors": errs, "sample": sample, "unclear": bad,
                           "per_attempt": per}
@@ -1160,7 +1210,9 @@ async def account_task() -> None:
             try:
                 data = await asyncio.to_thread(fetch_account)
                 st["account"] = {**data, "ts": time.time(), "status": "ok", "error": ""}
-                if cfg["live_trading"]:  # look up this round's and the next round's US market ahead of time
+                # look up this round's (and the next round's) US market ahead of time; in paper mode only until
+                # Winston has learned which way the US contract points, so live trading is ready the moment it's on
+                if cfg["live_trading"] or not st["us_long_is"]:
                     ws = window_of(time.time())
                     for w in (ws, ws + WINDOW):
                         if not (st["us_routes"].get(w) or {}).get("ok"):
