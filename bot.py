@@ -331,7 +331,7 @@ st: Dict[str, Any] = {
     "lock": None, "evt": None, "acct_evt": None,
     "lab_status": "not run yet", "lab_running": False, "us_scan": None,
     "us_series": None, "us_routes": {}, "us_last_miss": None, "us_crypto_series": None,
-    "us_long_is": None, "us_long_votes": [],
+    "us_long_is": None, "us_long_votes": [], "us_cmp_ws": None,
 }
 
 
@@ -934,6 +934,25 @@ def learn_long_side(slug: str, ws: int) -> Optional[str]:
     return None
 
 
+def us_compare_log() -> None:
+    """Once per round (about 2 minutes in): log the US exchange's price next to the main feed's, so the logs show
+    whether the US market is liquid and moves with the main one. Read-only."""
+    ws = st["window_start"]
+    if not ws or st["us_cmp_ws"] == ws or not 100 <= time.time() - ws <= 200:
+        return
+    st["us_cmp_ws"] = ws
+    q = st["last_quote"] or {}
+    slug = "cpc-" + us_event_slug(ws)
+    try:
+        bid, ask = us_bbo(slug)
+    except Exception as e:  # noqa: BLE001
+        print(f"USCMP {slug}: bbo error {describe_exc(e)[:200]}", flush=True)
+        return
+    up = None if q.get("up") is None else round(q["up"] / max(1e-9, q["up"] + q["down"]), 3)
+    print(f"USCMP {slug}: US long bid {bid} ask {ask} | main feed Up {up} (bid {q.get('up_bid')} ask {q.get('up_ask')}) "
+          f"| learned LONG={st['us_long_is']} votes={st['us_long_votes'][-3:]}", flush=True)
+
+
 def us_route(ev: Any, ws: int) -> Optional[Dict[str, Any]]:
     """If this US event is the BTC 5-minute round that starts at ws: which market + instrument buys UP and DOWN."""
     if not isinstance(ev, dict):
@@ -1213,6 +1232,7 @@ async def account_task() -> None:
                 st["account"] = {**data, "ts": time.time(), "status": "ok", "error": ""}
                 # look up this round's (and the next round's) US market ahead of time; in paper mode only until
                 # Winston has learned which way the US contract points, so live trading is ready the moment it's on
+                await asyncio.to_thread(us_compare_log)
                 if cfg["live_trading"] or not st["us_long_is"]:
                     ws = window_of(time.time())
                     for w in (ws, ws + WINDOW):
