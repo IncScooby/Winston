@@ -293,6 +293,10 @@ VARIANTS = [  # (label, change) applied one at a time to the CURRENT settings
     ("fade last 3 rounds", {"follow_recent_rounds": 3, "recent_fade": True}),
     ("skip jumpy BTC > 0.06%", {"max_vol_5m": 0.06}), ("skip jumpy BTC > 0.08%", {"max_vol_5m": 0.08}),
     ("skip jumpy BTC > 0.10%", {"max_vol_5m": 0.10}), ("skip jumpy BTC > 0.13%", {"max_vol_5m": 0.13}),
+    ("skip jumpy BTC > 0.16%", {"max_vol_5m": 0.16}), ("skip jumpy BTC > 0.20%", {"max_vol_5m": 0.20}),
+    ("pause 6 rounds after 3 losses", {"loss_streak_pause": 3, "streak_pause_windows": 6}),
+    ("pause 4 rounds after 2 losses", {"loss_streak_pause": 2, "streak_pause_windows": 4}),
+    ("jumpy > 0.16% + pause 6 after 3", {"max_vol_5m": 0.16, "loss_streak_pause": 3, "streak_pause_windows": 6}),
 ]
 
 
@@ -368,6 +372,10 @@ def main() -> None:
     limits = " ".join(__doc__.split("Honest limits")[1].split("Usage")[0].split()).split("): ", 1)[-1]
     report: Dict[str, Any] = {"generated": int(time.time()), "limits": "Limits: " + limits}
 
+    keys = ("signal_source", "stake_usd", "entry_min_sec", "entry_max_sec", "min_win_prob", "min_edge", "min_entry_price",
+            "max_entry_price", "take_profit", "stop_loss", "rev_exit_pct", "rev_window_sec", "max_vol_5m",
+            "follow_recent_rounds", "loss_streak_pause", "streak_pause_windows", "max_trades_per_window")
+    say("owner settings now: " + ", ".join(f"{k}={cfg_now.get(k)}" for k in keys))
     report["trades"] = trade_report(list(state.get("trades", [])))
     p = report["trades"].get("paper", {})
     if p:
