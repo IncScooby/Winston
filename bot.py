@@ -312,7 +312,7 @@ st: Dict[str, Any] = {
     "ticks": deque(maxlen=600), "history": [], "odds_hist": [],
     "window_start": None, "window_open": None, "open_source": "", "partial": False,
     "win_trades": {}, "win_losses": {}, "side_block": {}, "last_exit_loss": False, "basis": 0.0,
-    "loss_streak": 0, "pause_until": 0.0, "tick_buf": [], "rounds": [], "cfg_backups": [], "my_presets": [], "decisions": [], "round_terry": None, "round_mom": None,
+    "loss_streak": 0, "pause_until": 0.0, "tick_buf": [], "rounds": [], "cfg_backups": [], "my_presets": [], "decisions": [], "entry_fails": {}, "round_terry": None, "round_mom": None,
     "mid_hist": deque(maxlen=400), "gates": [], "eval": {}, "side_since": {"side": None, "since": 0.0}, "last_exit_ts": 0.0, "entry_block_until": 0.0,
     "terry": None, "terry_status": "starting", "terry_key": None,
     "gamma": {}, "gamma_status": "starting", "clob": None, "clob_status": "starting",
@@ -821,16 +821,41 @@ def order_id(resp: Any) -> Optional[str]:
     return None
 
 
+def describe_exc(e: BaseException) -> str:
+    """Everything useful about an SDK/HTTP error, so 'server was unable to process your request' isn't a dead end."""
+    bits = [type(e).__name__ + ": " + str(e)[:200]]
+    for a in ("status_code", "status", "code", "request_id"):
+        v = getattr(e, a, None)
+        if v not in (None, ""):
+            bits.append(f"{a}={v}")
+    for a in ("body", "response_body", "detail", "details", "errors", "text", "message"):
+        v = getattr(e, a, None)
+        if v not in (None, "") and str(v)[:200] not in bits[0]:
+            bits.append(f"{a}={str(v)[:300]}")
+    resp = getattr(e, "response", None)
+    if resp is not None:
+        try:
+            bits.append(f"response={str(getattr(resp, 'text', resp))[:300]}")
+        except Exception:  # noqa: BLE001
+            pass
+    return " | ".join(bits)
+
+
 def live_buy(slug: str, side: str, price: float, qty: int) -> Dict[str, Any]:
     client = get_client()
     if slug not in st["slug_ok"]:  # validated ahead of time by the pre-warm loop when possible
         client.markets.retrieve_by_slug(slug)
         st["slug_ok"].add(slug)
     limit = min(0.99, round(price + LIVE_SLIPPAGE, 2))
-    resp = client.orders.create({
+    payload = {
         "marketSlug": slug, "intent": LIVE_INTENTS[(side, "open")], "type": "ORDER_TYPE_LIMIT",
         "price": {"value": f"{limit:.2f}", "currency": "USD"}, "quantity": int(qty), "tif": LIVE_TIF,
-    })
+    }
+    try:
+        resp = client.orders.create(payload)
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"Polymarket rejected the order [{slug} {payload['intent']} {qty} @ {limit:.2f} "
+                           f"{LIVE_TIF}]: {describe_exc(e)}") from e
     return {"order_id": order_id(resp), "slug": slug, "limit": limit}
 
 
@@ -1194,7 +1219,12 @@ async def consider_entry(q: Dict[str, Any], elapsed: float, move: float, res) ->
         await open_position(side, q, manual=False, confidence=st["signal"]["confidence"], move_pct=move, why=why)
         st["decisions"][-1]["bought"] = f"Bought {side} at {pc(price)}"
     except Exception as e:  # noqa: BLE001
-        st["entry_block_until"] = time.time() + 10
+        fails = st["entry_fails"][ws] = st["entry_fails"].get(ws, 0) + 1
+        if cfg["live_trading"] and fails >= 3:  # don't hammer the exchange: stand down until the next round
+            st["entry_block_until"] = ws + WINDOW
+            add_log(f"Live orders failed {fails} times this round, so I'm standing down until the next round.")
+        else:
+            st["entry_block_until"] = time.time() + 10
         add_log(f"Entry failed: {e}")
         log_event("error", where="entry", error=str(e))
         think(f"entryfail{ws}:{int(now)}", f"⚠️ I wanted to buy {side} but it failed: {e}", "loss")
@@ -1891,6 +1921,40 @@ async def delete_preset(body: PresetDelete, x_admin_token: str = Header(default=
     st["my_presets"] = [p for p in st["my_presets"] if p["id"] != body.id]
     save_state()
     return {"status": "success"}
+
+
+@app.get("/live-check")
+async def live_check(x_admin_token: str = Header(default="")):
+    """Safe read-only check of the live setup: credentials, balance, this round's market on the exchange. Places NO order."""
+    require_auth(x_admin_token)
+    out: Dict[str, Any] = {"live_trading": cfg["live_trading"], "sdk_installed": PolymarketUS is not None}
+    ok, reason = live_ready()
+    out["live_ready"], out["live_ready_reason"] = ok, reason
+    slug = live_slug()
+    out["slug"] = slug
+    try:
+        client = get_client()
+        m = await asyncio.to_thread(client.markets.retrieve_by_slug, slug)
+        plain = to_plain(m)
+        out["market_found"] = True
+        out["market"] = {k: (v if isinstance(v, (str, int, float, bool)) or v is None else str(v)[:120])
+                         for k, v in (plain.items() if isinstance(plain, dict) else [])}
+        for ep in ("book", "orderbook", "order_book"):
+            fn = getattr(getattr(client, "markets", None), ep, None) or getattr(client, ep, None)
+            if callable(fn):
+                try:
+                    out["book"] = str(to_plain(await asyncio.to_thread(fn, slug)))[:600]
+                except Exception as e:  # noqa: BLE001
+                    out["book_error"] = describe_exc(e)
+                break
+    except Exception as e:  # noqa: BLE001
+        out["market_found"] = False
+        out["market_error"] = describe_exc(e)
+    try:
+        out["account"] = await asyncio.to_thread(fetch_account)
+    except Exception as e:  # noqa: BLE001
+        out["account_error"] = describe_exc(e)
+    return out
 
 
 @app.get("/why")
