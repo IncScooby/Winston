@@ -67,11 +67,18 @@ def norm_ppf(p: float) -> float:
     return (lo + hi) / 2
 
 
+NO_BOOK_HALF_SPREAD = 0.01  # when only a midpoint is known, assume the book is 2 pts wide (1 pt each side)
+
+
 def fill_px(q: Dict[str, Any], side: str, kind: str) -> float:
-    """Realistic fill: buys pay the ask, sells hit the bid; falls back to the midpoint."""
+    """Realistic fill: buys pay the ask, sells hit the bid. With only a midpoint, a 1-pt half-spread is charged
+    so paper results are never better than a real two-sided book would give."""
     k = side.lower()
     v = q.get(f"{k}_ask") if kind == "buy" else q.get(f"{k}_bid")
-    return float(v if v else q[k])
+    if v:
+        return float(v)
+    mid = float(q[k])
+    return min(0.99, mid + NO_BOOK_HALF_SPREAD) if kind == "buy" else max(0.01, mid - NO_BOOK_HALF_SPREAD)
 
 
 def book_problem(ub, ua, db, da, tol: float) -> Optional[str]:
@@ -216,7 +223,7 @@ def evaluate_entry(cfg: Dict[str, Any], c: Dict[str, Any]):
          lower("max_spread", _ceil((spread or 0) * 100) / 100, f"Allow a {_ceil((spread or 0) * 100):.0f} pt spread"))
     drop = c["odds_drop"].get(side, 0.0)
     gate("knife", f"{side} moved {-drop * 100:+.0f} pts in {cfg['knife_window_sec']:.0f}s (max drop {cfg['knife_pts'] * 100:.0f})",
-         drop < cfg["knife_pts"], "", lower("knife_pts", min(0.5, int(round(drop * 100, 6)) + 1 / 100), f"Allow a {int(round(drop * 100, 6)) + 1} pt drop"))
+         drop < cfg["knife_pts"], "", lower("knife_pts", min(0.5, (int(round(drop * 100, 6)) + 1) / 100), f"Allow a {int(round(drop * 100, 6)) + 1} pt drop"))
 
     sigma = sigma_rem_pct(prices, left, int(cfg["vol_lookback_sec"]), c["est_vol_pct"])
     p, p_model = win_probability(edge_move, sigma, conf, terry, cfg["terry_weight"])
@@ -241,12 +248,22 @@ def evaluate_entry(cfg: Dict[str, Any], c: Dict[str, Any]):
 
 
 # ------------------------------------------------------------------- exit ----
+def btc_reversal(side: str, recent: Optional[List[float]], secs: int) -> float:
+    """How far (in %) BTC moved AGAINST `side` over the last `secs` per-second prices (negative = moved with it)."""
+    if not recent or len(recent) <= secs or not recent[-1 - secs]:
+        return 0.0
+    d = (recent[-1] - recent[-1 - secs]) / recent[-1 - secs] * 100
+    return -d if side == "UP" else d
+
+
 def exit_reason(cfg: Dict[str, Any], pos: Dict[str, Any], q: Dict[str, Any], elapsed: float, move: float,
-                now: float, same_class: bool = True) -> Tuple[Optional[str], str]:
+                now: float, same_class: bool = True, recent: Optional[List[float]] = None) -> Tuple[Optional[str], str]:
     """Exit rules in priority order. Mutates pos['peak'] / pos['inval_since'] / pos['tp_since'].
     Returns (reason|None, state label).
       0. manual hands-off  positions you opened by hand are never auto-sold (Cash out, or they settle)
       1. gap invalidated   BTC on the wrong side of the target by > inval_buffer_pct for inval_hold_sec
+      1b. BTC reversed     (v11, off when rev_exit_pct = 0) BTC moved rev_exit_pct against me within rev_window_sec.
+                           The odds trail BTC by about a second, so this sells before the contract price drops.
       2. emergency stop    contract mid fell stop_loss below entry (after min_hold_sec)
       3. take profit       bid >= min(entry + take_profit, max_tp_price), above entry, held exit_confirm_sec
       4. profit locked     (trailing mode) after the peak armed, price dropped trail_pct or the gap flipped
@@ -270,8 +287,12 @@ def exit_reason(cfg: Dict[str, Any], pos: Dict[str, Any], q: Dict[str, Any], ela
     pos["tp_since"] = (pos.get("tp_since") or now) if tp_hit else None
     tp_ready = tp_hit and now - pos["tp_since"] >= opt(cfg, "exit_confirm_sec")
     reason = None
+    rev = float(cfg.get("rev_exit_pct", 0.0) or 0.0)
     if pos["inval_since"] and now - pos["inval_since"] >= cfg["inval_hold_sec"]:
         reason = "gap invalidated"
+    elif (rev > 0 and held >= 1.0 and not riding
+          and btc_reversal(side, recent, int(cfg.get("rev_window_sec", 3))) >= rev):
+        reason = "BTC reversed"
     elif same_class and held >= cfg["min_hold_sec"] and pos["entry"] - mid >= cfg["stop_loss"]:
         reason = "emergency stop"
     elif tp_ready:

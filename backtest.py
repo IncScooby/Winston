@@ -90,10 +90,11 @@ def load_ticks(path: str) -> List[Dict[str, Any]]:
             skipped += len(rows)
             continue
         sec = [None] * WINDOW
+        T = rows[-1]["target"]  # the round's final target (Terry's price-to-beat once adopted)
         for r in rows:
             i = int(r["ts"] - ws)
-            if 0 <= i < WINDOW:
-                sec[i] = {"btc": r["btc"] + r["basis"], "up": r["up"], "down": r["down"],
+            if 0 <= i < WINDOW:  # each row's gap to ITS target, re-expressed against the final target
+                sec[i] = {"btc": r["btc"] + (r.get("basis") or 0) - r["target"] + T, "up": r["up"], "down": r["down"],
                           "ub": r["ub"], "ua": r["ua"], "db": r["db"], "da": r["da"]}
         last = None
         for i in range(WINDOW):  # forward-fill small gaps
@@ -102,7 +103,7 @@ def load_ticks(path: str) -> List[Dict[str, Any]]:
             last = sec[i]
         if sec[0] is None:
             continue
-        wins.append({"ws": ws, "target": rows[0]["target"], "sec": sec})
+        wins.append({"ws": ws, "target": T, "sec": sec})
     print(f"loaded {len(wins)} usable windows from {path} ({skipped} rows skipped)", file=sys.stderr)
     return wins
 
@@ -153,14 +154,17 @@ def simulate(wins: List[dict], cfg: Dict[str, Any]) -> Dict[str, Any]:
             r = sec[t]
             prices.append(r["btc"])
             move = (r["btc"] - target) / target * 100
-            q = {"up": r["up"], "down": r["down"], "up_bid": r["ub"], "up_ask": r["ua"], "down_bid": r["db"],
-                 "down_ask": r["da"], "source": "sim"}
-            if not S.valid_book(r["ub"], r["ua"], r["db"], r["da"], 0.08):
+            if S.valid_book(r["ub"], r["ua"], r["db"], r["da"], 0.08):
+                q = {"up": r["up"], "down": r["down"], "up_bid": r["ub"], "up_ask": r["ua"], "down_bid": r["db"],
+                     "down_ask": r["da"], "source": "sim"}
+            elif pos is not None and r["up"] is not None:  # no usable book: exits still run on the midpoint
+                q = {"up": r["up"], "down": r["down"], "source": "sim"}
+            else:
                 continue
             now = ws + t
             since_exit += 1
             if pos is not None:
-                reason, _ = S.exit_reason(cfg, pos, q, t, move, now, True)
+                reason, _ = S.exit_reason(cfg, pos, q, t, move, now, True, prices[-12:])
                 if reason:
                     px = S.fill_px(q, pos["side"], "sell")
                     trades.append(_close(pos, px, reason, cfg, t))

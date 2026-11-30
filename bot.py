@@ -1,5 +1,5 @@
 """
-Winston v9 -- 5-Minute BTC Up/Down desk. 24/7 cloud engine (FastAPI + asyncio).
+Winston v11 -- 5-Minute BTC Up/Down desk. 24/7 cloud engine (FastAPI + asyncio).
 
 v9 = v8 + data export (GET /export, zip of ticks/events/state) + new default "Early scalp" (Scalper timing with
      Patient quality gates; chosen by backtest, see BACKTEST.md) + a rebuilt dashboard (index.html).
@@ -20,8 +20,7 @@ v8 = v7 + the owner-feedback fixes. Nothing from v7 was removed.
 Environment variables
   ADMIN_TOKEN (required for live) | TERRY_API_KEY | POLYMARKET_KEY_ID | POLYMARKET_SECRET_KEY
   BOT_NAME | DATA_DIR | TZ_NAME | EST_VOL_PCT | TERRY_POLL_SEC | ACCOUNT_POLL_SEC | RECORD_TICKS (default 1)
-  LIVE_SLIPPAGE | LIVE_TIF | LIVE_SLUG_TEMPLATE | LIVE_FILL_WAIT_SEC | PM_WS_URL
-  LIVE_UP_OPEN_INTENT / LIVE_UP_CLOSE_INTENT / LIVE_DOWN_OPEN_INTENT / LIVE_DOWN_CLOSE_INTENT
+  LIVE_SLIPPAGE | LIVE_TIF | LIVE_MAX_PRICE_GAP | LIVE_SYNC | LIVE_FILL_WAIT_SEC | PM_US_SERIES_ID | PM_WS_URL
 """
 
 import asyncio
@@ -39,7 +38,7 @@ import secrets
 import time
 from collections import Counter, deque
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
@@ -76,18 +75,14 @@ EST_VOL_PCT = float(os.environ.get("EST_VOL_PCT", "0.10"))
 TERRY_POLL_SEC = max(3.0, float(os.environ.get("TERRY_POLL_SEC", "5")))
 ACCOUNT_POLL_SEC = max(5.0, float(os.environ.get("ACCOUNT_POLL_SEC", "15")))
 LIVE_SLIPPAGE = float(os.environ.get("LIVE_SLIPPAGE", "0.02"))
-LIVE_TIF = os.environ.get("LIVE_TIF", "TIME_IN_FORCE_GOOD_TILL_CANCEL")
-LIVE_SLUG_TEMPLATE = os.environ.get("LIVE_SLUG_TEMPLATE", "btc-updown-5m-{ts}")
+LIVE_TIF = os.environ.get("LIVE_TIF", "TIME_IN_FORCE_IMMEDIATE_OR_CANCEL")  # fill now or not at all: no orders left resting
+LIVE_MAX_GAP = float(os.environ.get("LIVE_MAX_PRICE_GAP", "0.04"))  # max pts the US price may be worse than the signal
+LIVE_SYNC = os.environ.get("LIVE_SYNC", "1").strip() not in ("0", "false", "no")
 LIVE_FILL_WAIT = float(os.environ.get("LIVE_FILL_WAIT_SEC", "2.5"))
 PM_WS_URL = os.environ.get("PM_WS_URL", "wss://ws-subscriptions-clob.polymarket.com/ws/market")
-LIVE_INTENTS = {
-    ("UP", "open"): os.environ.get("LIVE_UP_OPEN_INTENT", "ORDER_INTENT_BUY_LONG"),
-    ("UP", "close"): os.environ.get("LIVE_UP_CLOSE_INTENT", "ORDER_INTENT_SELL_LONG"),
-    ("DOWN", "open"): os.environ.get("LIVE_DOWN_OPEN_INTENT", "ORDER_INTENT_BUY_SHORT"),
-    ("DOWN", "close"): os.environ.get("LIVE_DOWN_CLOSE_INTENT", "ORDER_INTENT_SELL_SHORT"),
-}
 # Max age (s) before the next price source down the list is used.
 FRESH_PM_LINK, FRESH_CLOB, FRESH_TERRY, FRESH_GAMMA = 15.0, 6.0, 8.0, 15.0
+BOOK_MAX_AGE = 45.0  # a book with no update for this long is treated as stale (quiet books are normal for a few seconds)
 PAIR_TOL = 0.08  # Up+Down mids must sum to ~1, otherwise the pair is stale or from a mismatched market
 
 ADMIN_TOKEN_ENV = os.environ.get("ADMIN_TOKEN", "").strip()
@@ -111,6 +106,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "take_profit": 0.06, "stop_loss": 0.12, "force_exit_sec": 150, "scalp_mode": True,
     "inval_buffer_pct": 0.015, "inval_hold_sec": 4.0, "min_hold_sec": 3.0,
     "trail_pct": 0.04, "hold_to_settle_price": 0.95,
+    "rev_exit_pct": 0.0, "rev_window_sec": 3,
     # v8: exit + re-entry options
     "max_tp_price": 0.97, "exit_confirm_sec": 0.0, "manual_hands_off": True,
     "allow_reentry_after_loss": False, "allow_flip": True,
@@ -138,9 +134,10 @@ RANGES = {  # kept wide so the dashboard sliders are never silently clamped
     "min_win_prob": (0.0, 0.99), "chop_lookback_sec": (5, 120), "max_chop_crosses": (0, 20),
     "loss_streak_pause": (1, 10), "streak_pause_windows": (0, 12),
     "max_tp_price": (0.5, 0.995), "exit_confirm_sec": (0.0, 10.0),
+    "rev_exit_pct": (0.0, 1.0), "rev_window_sec": (1, 30),
 }
 INT_KEYS = {"entry_min_sec", "entry_max_sec", "force_exit_sec", "max_trades_per_window", "max_window_losses",
-            "max_chop_crosses", "loss_streak_pause", "streak_pause_windows"}
+            "max_chop_crosses", "loss_streak_pause", "streak_pause_windows", "rev_window_sec"}
 BOOL_KEYS = ("live_trading", "paused", "winston_veto", "scalp_mode", "manual_hands_off",
              "allow_reentry_after_loss", "allow_flip")
 
@@ -219,6 +216,11 @@ CONTROLS = [
      "How far BTC must go to the wrong side of the target before I treat my trade as invalidated."),
     ("inval_hold_sec", "Exits", "Gap flip must last", "num", 0, 20, 0.5, "s1",
      "BTC must stay on the wrong side this long before I exit. Prevents selling on a single spike."),
+    ("rev_exit_pct", "Exits", "Quick exit if BTC reverses", "num", 0, 0.1, 0.005, "p3",
+     "Sell right away if BTC moves this far against my side within the reversal window. The odds trail BTC by about "
+     "a second, so this gets out before the contract price drops. 0 = off."),
+    ("rev_window_sec", "Exits", "Reversal window", "num", 1, 10, 1, "s0",
+     "How many seconds back the quick exit measures BTC's move."),
     ("min_hold_sec", "Exits", "Minimum hold", "num", 0, 20, 0.5, "s1",
      "The emergency stop can't fire until I've held this long. Stops instant knee-jerk exits."),
     ("manual_hands_off", "Exits", "Hands-off my manual trades", "bool", 0, 1, 1, "bool",
@@ -324,10 +326,11 @@ st: Dict[str, Any] = {
     "last_quote": None, "last_move": 0.0, "signal": None,
     "position": None, "trades": [], "chat": [], "logs": [], "now_thinking": "Starting up…",
     "client": None, "creds": None, "live_error": "", "close_fail_ts": 0.0, "last_kind": {},
-    "slug_ok": set(), "account": {"status": "not linked"},
+    "account": {"status": "not linked"},
     "src_count": Counter(), "ws_reason": "starting", "ws_rej": Counter(), "diag_last": {},
     "lock": None, "evt": None, "acct_evt": None,
     "lab_status": "not run yet", "lab_running": False, "us_scan": None,
+    "us_series": None, "us_routes": {}, "us_last_miss": None,
 }
 
 
@@ -519,7 +522,8 @@ def save_state() -> None:
         if not bk or {k: v for k, v in bk[-1]["config"].items()} != cur:
             bk.append({"ts": int(time.time()), "config": cur})
             del bk[:-10]
-        payload = {"schema": SCHEMA, "trades": st["trades"][-2000:], "config": cur,
+        payload = {"schema": SCHEMA, "trades": st["trades"][-2000:], "config": cur, "position": st["position"],
+                   "loss_streak": st["loss_streak"], "pause_until": st["pause_until"],
                    "rounds": st.get("rounds", [])[-200:], "cfg_backups": bk, "my_presets": st.get("my_presets", [])}
         tmp = STATE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload))
@@ -536,6 +540,12 @@ def load_state() -> None:
             st["rounds"] = list(data.get("rounds", []))[-200:]
             st["cfg_backups"] = list(data.get("cfg_backups", []))[-10:]
             st["my_presets"] = [p for p in data.get("my_presets", []) if isinstance(p, dict) and p.get("values")][:30]
+            st["loss_streak"] = int(data.get("loss_streak") or 0)
+            st["pause_until"] = float(data.get("pause_until") or 0.0)
+            pos = data.get("position")
+            if isinstance(pos, dict) and pos.get("side") and pos.get("entry"):
+                st["position"] = pos  # settles by itself on the first tick if its round is already over
+                add_log(f"Restored an open {pos.get('mode', 'paper')} {pos['side']} position from before the restart.")
             # Saved settings are NEVER reset by an update (that is what used to stop trading after each release).
             # Settings added in a newer version simply start at their default.
             for k, v in (data.get("config") or {}).items():
@@ -626,7 +636,8 @@ def streak_info(mode: str) -> Dict[str, Any]:
 def terry_matches(t: Dict[str, Any], left: float) -> bool:
     sl = t["item"].get("seconds_left")
     if sl is None:
-        return True
+        m, ws = t["item"].get("market"), st["window_start"]
+        return not (isinstance(m, str) and ws and re.search(r"\d{9,}$", m) and not m.endswith(str(ws)))
     try:
         expected = float(sl) - (time.time() - t["fetched"])
     except (TypeError, ValueError):
@@ -668,6 +679,9 @@ def ws_quote(slug: str, now: float, diag: bool = True) -> Optional[Dict[str, Any
     if not u or not d:
         return no("no_books", f"no order book received yet (up={'yes' if u else 'NO'}, down={'yes' if d else 'NO'}; "
                               f"{len(st['pm_sub'])} tokens subscribed, {len(st['books'])} books known)")
+    oldest = now - min(u.get("ts", 0), d.get("ts", 0))
+    if oldest > BOOK_MAX_AGE:
+        return no("stale_book", f"order book not updated for {oldest:.0f}s")
     ub, ua, db, da = u.get("bid"), u.get("ask"), d.get("bid"), d.get("ask")
     problem = strat.book_problem(ub, ua, db, da, PAIR_TOL)
     if problem:
@@ -810,14 +824,160 @@ def get_client():
     return st["client"]
 
 
+# --- Polymarket US market lookup ----------------------------------------------------------------------------
+# The US exchange does NOT use the global "btc-updown-5m-<ts>" names (that returned 404). Its 5-minute BTC rounds are
+# events in the "btc" series (id 101 when this was written). Each round is matched by its exact start/end time, and
+# the Up/Down direction is read from the market's own outcome text. If anything is ambiguous, live entries are refused
+# (Winston never guesses which contract is "Up" with real money).
+def _iso(t: float) -> str:
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _ts(v: Any) -> Optional[float]:
+    if v in (None, ""):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) / 1000.0 if v > 1e11 else float(v)
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _items(data: Any, key: str) -> list:
+    data = to_plain(data)
+    if isinstance(data, dict):
+        v = data.get(key)
+        if isinstance(v, list):
+            return v
+        return next((v for v in data.values() if isinstance(v, list)), [])
+    return data if isinstance(data, list) else []
+
+
+def us_series_id(client: Any) -> Optional[int]:
+    if st["us_series"]:
+        return st["us_series"]
+    env = os.environ.get("PM_US_SERIES_ID", "").strip()
+    if env:
+        st["us_series"] = int(env)
+        return st["us_series"]
+    for srs in _items(client.series.list(), "series"):
+        if isinstance(srs, dict) and (str(srs.get("slug", "")).lower() == "btc"
+                                      or str(srs.get("title", "")).strip().lower() == "bitcoin"):
+            st["us_series"] = int(srs["id"])
+            return st["us_series"]
+    return None
+
+
+def _direction(text: str) -> Optional[str]:
+    t = text.lower()
+    up = re.search(r"(^|[^a-z])up([^a-z]|$)", t) is not None and "up or down" not in t
+    dn = re.search(r"(^|[^a-z])down([^a-z]|$)", t) is not None and "up or down" not in t
+    return "UP" if up and not dn else "DOWN" if dn and not up else None
+
+
+def event_summary(ev: Dict[str, Any]) -> Dict[str, Any]:
+    return {"slug": ev.get("slug"), "title": ev.get("title"), "start": ev.get("startTime") or ev.get("startDate"),
+            "end": ev.get("endTime") or ev.get("endDate"),
+            "markets": [{k: m.get(k) for k in ("slug", "title", "outcome", "closed")} for m in (ev.get("markets") or [])
+                        if isinstance(m, dict)][:4]}
+
+
+def us_route(ev: Any, ws: int) -> Optional[Dict[str, Any]]:
+    """If this US event is the BTC 5-minute round that starts at ws: which market + instrument buys UP and DOWN."""
+    if not isinstance(ev, dict):
+        return None
+    t0, t1 = _ts(ev.get("startTime") or ev.get("startDate")), _ts(ev.get("endTime") or ev.get("endDate"))
+    if t0 is None or t1 is None or abs(t0 - ws) > 3 or abs(t1 - (ws + WINDOW)) > 3:
+        return None
+    text = " ".join(str(ev.get(k, "")) for k in ("title", "slug", "ticker", "description")).lower()
+    if "btc" not in text and "bitcoin" not in text:
+        return None
+    mk = [m for m in (ev.get("markets") or []) if isinstance(m, dict) and m.get("slug") and not m.get("closed")]
+    base = {"ws": ws, "event": ev.get("slug"), "title": ev.get("title"), "found": time.time()}
+    dirs = [(m, _direction(str(m.get("outcome") or "")) or _direction(str(m.get("title") or ""))) for m in mk]
+    if len(mk) == 1:
+        m, d = dirs[0]
+        if d is None:
+            return {**base, "ok": False, "why": f"can't tell whether market {m['slug']} is Up or Down "
+                                                 f"(outcome {m.get('outcome')!r}, title {m.get('title')!r})",
+                    "sample": event_summary(ev)}
+        other = "DOWN" if d == "UP" else "UP"
+        return {**base, "ok": True, d: (m["slug"], "LONG"), other: (m["slug"], "SHORT")}
+    ups = [m for m, d in dirs if d == "UP"]
+    dns = [m for m, d in dirs if d == "DOWN"]
+    if len(ups) == 1 and len(dns) == 1:
+        return {**base, "ok": True, "UP": (ups[0]["slug"], "LONG"), "DOWN": (dns[0]["slug"], "LONG")}
+    return {**base, "ok": False, "why": f"round found but its {len(mk)} markets don't map cleanly to Up/Down",
+            "sample": event_summary(ev)}
+
+
+def us_find_route(ws: int) -> Dict[str, Any]:
+    """This round's US market (cached). Raises with a plain reason if it can't be found or mapped safely."""
+    r = st["us_routes"].get(ws)
+    if r and r.get("ok"):
+        return r
+    client = get_client()
+    sid = us_series_id(client)
+    attempts = []
+    if sid:
+        attempts += [("events by time", lambda: client.events.list({"seriesId": [sid], "startTimeMin": _iso(ws - 60),
+                                                                     "startTimeMax": _iso(ws + 60), "limit": 25})),
+                     ("open events", lambda: client.events.list({"seriesId": [sid], "active": True, "closed": False,
+                                                                  "limit": 100})),
+                     ("search in series", lambda: client.search.query({"query": "bitcoin", "seriesIds": [sid],
+                                                                       "status": "active", "limit": 50}))]
+    attempts.append(("search", lambda: client.search.query({"query": "bitcoin up or down", "status": "active",
+                                                            "limit": 50})))
+    seen, errs, sample, bad = 0, [], [], None
+    for name, fn in attempts:
+        try:
+            evs = _items(fn(), "events")
+        except Exception as e:  # noqa: BLE001
+            errs.append(f"{name}: {describe_exc(e)[:160]}")
+            continue
+        seen += len(evs)
+        for ev in evs:
+            route = us_route(ev, ws)
+            if route and route.get("ok"):
+                st["us_routes"][ws] = route
+                for k in [k for k in st["us_routes"] if k < ws - 2 * WINDOW]:
+                    del st["us_routes"][k]
+                return route
+            if route:
+                bad = route
+            elif isinstance(ev, dict) and len(sample) < 3 and ("btc" in json.dumps(ev, default=str).lower()):
+                sample.append(event_summary(ev))
+    st["us_last_miss"] = {"ws": ws, "series_id": sid, "events_checked": seen, "errors": errs, "sample": sample,
+                          "unclear": bad}
+    if bad:
+        raise RuntimeError(f"Polymarket US round found but not safe to trade: {bad['why']}")
+    raise RuntimeError(f"no Polymarket US BTC 5-minute market found for this round (series {sid}, "
+                       f"{seen} events checked" + (f"; {errs[0]}" if errs else "") + ")")
+
+
 def live_slug() -> str:
+    """For display only (never calls the network): the cached US market for this round, if known."""
     ws = st["window_start"] or window_of(time.time())
-    t = terry_fresh()
-    if t:
-        m = t["item"].get("market")
-        if isinstance(m, str) and re.fullmatch(r"[a-z0-9][a-z0-9\-_]{5,100}", m) and m.endswith(str(ws)):  # must be THIS window
-            return m
-    return LIVE_SLUG_TEMPLATE.format(ts=ws)
+    r = st["us_routes"].get(ws)
+    return r["UP"][0] if r and r.get("ok") else "not looked up yet"
+
+
+def us_bbo(slug: str):
+    """Best bid / ask of the market's LONG contract on the US exchange."""
+    d = to_plain(get_client().markets.bbo(slug))
+    md = d.get("marketData", d) if isinstance(d, dict) else {}
+    return _num(md.get("bestBid")), _num(md.get("bestAsk"))
+
+
+def us_side_px(slug: str, inst: str, kind: str) -> Optional[float]:
+    """Price to buy ('buy') or sell ('sell') the named instrument. SHORT is the mirror of LONG: 1 - price."""
+    bid, ask = us_bbo(slug)
+    if inst == "LONG":
+        return ask if kind == "buy" else bid
+    if kind == "buy":
+        return None if bid is None else round(1 - bid, 4)
+    return None if ask is None else round(1 - ask, 4)
 
 
 def order_id(resp: Any) -> Optional[str]:
@@ -851,22 +1011,63 @@ def describe_exc(e: BaseException) -> str:
     return " | ".join(bits)
 
 
-def live_buy(slug: str, side: str, price: float, qty: int) -> Dict[str, Any]:
-    client = get_client()
-    if slug not in st["slug_ok"]:  # validated ahead of time by the pre-warm loop when possible
-        client.markets.retrieve_by_slug(slug)
-        st["slug_ok"].add(slug)
-    limit = min(0.99, round(price + LIVE_SLIPPAGE, 2))
-    payload = {
-        "marketSlug": slug, "intent": LIVE_INTENTS[(side, "open")], "type": "ORDER_TYPE_LIMIT",
-        "price": {"value": f"{limit:.2f}", "currency": "USD"}, "quantity": int(qty), "tif": LIVE_TIF,
-    }
+def fills(resp: Any, oid: Optional[str], want: float):
+    """(filled qty, average price) from the create-order response, or by asking for the order afterwards."""
+    d = to_plain(resp)
+    ex = d.get("executions") if isinstance(d, dict) else None
+    q = px = 0.0
+    for e in ex or []:
+        if isinstance(e, dict) and str(e.get("type", "")).endswith(("FILL", "PARTIAL_FILL")):
+            n = _num(e.get("lastShares")) or 0.0
+            p = _num(e.get("lastPx"))
+            if n > 0 and p is not None:
+                q += n
+                px += n * p
+    if q > 0:
+        return q, px / q
+    if not oid:
+        return None, None
+    client, end, got, avg = get_client(), time.time() + LIVE_FILL_WAIT, None, None
+    while time.time() < end:
+        try:
+            o = to_plain(client.orders.retrieve(oid))
+            o = o.get("order", o) if isinstance(o, dict) else {}
+            got, avg = _num(o.get("cumQuantity")), _num(o.get("avgPx"))
+            state = str(o.get("state", ""))
+            if got is not None and (got >= want or state.endswith(("FILLED", "CANCELED", "EXPIRED", "REJECTED"))):
+                break
+        except Exception:  # noqa: BLE001
+            break
+        time.sleep(0.3)
+    return got, avg
+
+
+def live_buy(route: Dict[str, Any], side: str, ref_price: float, stake: float) -> Dict[str, Any]:
+    """Immediate-or-cancel buy on the US exchange, priced off the US book but never far above the signal price."""
+    slug, inst = route[side]
+    us_ask = us_side_px(slug, inst, "buy")
+    if us_ask is None:
+        raise RuntimeError(f"nobody is selling {side} on Polymarket US right now ({slug})")
+    if us_ask > ref_price + LIVE_MAX_GAP:
+        raise RuntimeError(f"{side} costs {us_ask * 100:.0f}% on Polymarket US vs {ref_price * 100:.0f}% on the signal "
+                           f"feed, more than {LIVE_MAX_GAP * 100:.0f} pts worse, so I skipped it")
+    limit = min(0.99, round(us_ask + LIVE_SLIPPAGE, 2))
+    qty = int(stake // limit)
+    if qty < 1:
+        raise RuntimeError(f"${stake:.2f} can't buy one {side} contract at {limit * 100:.0f}%")
+    payload = {"marketSlug": slug, "intent": f"ORDER_INTENT_BUY_{inst}", "type": "ORDER_TYPE_LIMIT",
+               "price": {"value": f"{limit:.2f}", "currency": "USD"}, "quantity": qty, "tif": LIVE_TIF}
+    if LIVE_SYNC:
+        payload["synchronousExecution"] = True
     try:
-        resp = client.orders.create(payload)
+        resp = get_client().orders.create(payload)
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"Polymarket rejected the order [{slug} {payload['intent']} {qty} @ {limit:.2f} "
                            f"{LIVE_TIF}]: {describe_exc(e)}") from e
-    return {"order_id": order_id(resp), "slug": slug, "limit": limit}
+    oid = order_id(resp)
+    q, avg = fills(resp, oid, qty)
+    return {"order_id": oid, "slug": slug, "inst": inst, "limit": limit, "qty": qty, "filled": q,
+            "avg": avg if avg is not None else us_ask}
 
 
 def live_cancel(oid: Optional[str], slug: str) -> None:
@@ -877,36 +1078,31 @@ def live_cancel(oid: Optional[str], slug: str) -> None:
             pass
 
 
-def live_fill_qty(oid: Optional[str], want: int) -> Optional[float]:
-    """Best-effort fill check. Returns filled quantity, or None if the SDK can't tell us."""
-    if not oid:
-        return None
-    client, got, end = get_client(), None, time.time() + LIVE_FILL_WAIT
-    while time.time() < end:
-        try:
-            fn = getattr(client.orders, "retrieve", None) or getattr(client.orders, "get", None)
-            if fn is None:
-                return None
-            q = find_num(to_plain(fn(oid)), {"cumquantity", "filledquantity", "filled", "executedquantity", "cumqty"})
-            if q is not None:
-                got = q
-                if q >= want:
-                    return q
-        except Exception:  # noqa: BLE001
-            return got
-        time.sleep(0.3)
-    return got
-
-
-def live_sell(pos: Dict[str, Any], price: float) -> Dict[str, Any]:
-    client = get_client()
-    limit = max(0.01, round(price - LIVE_SLIPPAGE, 2))
-    resp = client.orders.create({
-        "marketSlug": pos["slug"], "intent": LIVE_INTENTS[(pos["side"], "close")], "type": "ORDER_TYPE_LIMIT",
-        "price": {"value": f"{limit:.2f}", "currency": "USD"}, "quantity": int(pos["shares"]), "tif": LIVE_TIF,
-    })
-    live_cancel(pos.get("order_id"), pos["slug"])  # clean up any unfilled remainder of the entry
-    return {"order_id": order_id(resp), "limit": limit}
+def live_sell(pos: Dict[str, Any], ref_price: float) -> Dict[str, Any]:
+    """Immediate-or-cancel sell of the whole position. Returns how much actually sold and at what average price."""
+    slug, inst = pos["slug"], pos.get("inst", "LONG")
+    try:
+        us_bid = us_side_px(slug, inst, "sell")
+    except Exception:  # noqa: BLE001
+        us_bid = None
+    px = us_bid if us_bid is not None else ref_price
+    limit = max(0.01, round(px - LIVE_SLIPPAGE, 2))
+    qty = int(round(pos["shares"]))
+    payload = {"marketSlug": slug, "intent": f"ORDER_INTENT_SELL_{inst}", "type": "ORDER_TYPE_LIMIT",
+               "price": {"value": f"{limit:.2f}", "currency": "USD"}, "quantity": qty, "tif": LIVE_TIF}
+    if LIVE_SYNC:
+        payload["synchronousExecution"] = True
+    try:
+        resp = get_client().orders.create(payload)
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"Polymarket rejected the sell [{slug} {payload['intent']} {qty} @ {limit:.2f}]: "
+                           f"{describe_exc(e)}") from e
+    oid = order_id(resp)
+    q, avg = fills(resp, oid, qty)
+    if q is None:  # the SDK can't tell us; assume it went through at the limit (logged)
+        add_log("WARNING: could not confirm the sell fill, assuming it filled.")
+        q, avg = float(qty), limit
+    return {"order_id": oid, "filled": q, "avg": avg if avg is not None else limit}
 
 
 # ============================================================== ACCOUNT ==
@@ -948,17 +1144,14 @@ async def account_task() -> None:
             try:
                 data = await asyncio.to_thread(fetch_account)
                 st["account"] = {**data, "ts": time.time(), "status": "ok", "error": ""}
-                ws = window_of(time.time())
-                for w in (ws, ws + WINDOW):
-                    slug = LIVE_SLUG_TEMPLATE.format(ts=w)
-                    if slug not in st["slug_ok"]:
-                        try:
-                            await asyncio.to_thread(lambda s=slug: get_client().markets.retrieve_by_slug(s))
-                            st["slug_ok"].add(slug)
-                        except Exception:  # noqa: BLE001
-                            pass
-                if len(st["slug_ok"]) > 40:
-                    st["slug_ok"].clear()
+                if cfg["live_trading"]:  # look up this round's and the next round's US market ahead of time
+                    ws = window_of(time.time())
+                    for w in (ws, ws + WINDOW):
+                        if not (st["us_routes"].get(w) or {}).get("ok"):
+                            try:
+                                await asyncio.to_thread(us_find_route, w)
+                            except Exception:  # noqa: BLE001
+                                pass
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -973,15 +1166,18 @@ async def account_task() -> None:
 
 
 # ============================================================== TRADING ==
-def live_stake(price: float) -> float:
-    """Hard-capped live stake: setting, hard cap, % of balance, and what's left of today's loss budget."""
-    stake = min(cfg["stake_usd"], cfg["max_live_stake"], loss_budget_left())
+def live_stake(price: float, want: Optional[float] = None):
+    """Hard-capped live stake and the name of the limit that set it: stake setting, max live stake, today's loss
+    budget, cash on hand, and % of balance."""
+    caps = [(float(want if want is not None else cfg["stake_usd"]), "your stake setting"),
+            (cfg["max_live_stake"], "Max live stake"), (loss_budget_left(), "what's left of today's loss limit")]
     bal = spendable()
     if bal is not None:
-        stake = min(stake, bal * 0.98)
+        caps.append((bal * 0.98, f"your cash (${bal:.2f})"))
         if cfg["max_stake_pct_balance"] > 0:
-            stake = min(stake, bal * cfg["max_stake_pct_balance"] / 100.0)
-    return stake
+            caps.append((bal * cfg["max_stake_pct_balance"] / 100.0,
+                         f"Max % of balance per trade ({cfg['max_stake_pct_balance']:.0f}% of ${bal:.2f})"))
+    return min(caps, key=lambda c: c[0])
 
 
 async def open_position(side: str, quote: Dict[str, Any], *, manual: bool, confidence: Optional[float],
@@ -992,9 +1188,13 @@ async def open_position(side: str, quote: Dict[str, Any], *, manual: bool, confi
         mode = "live" if cfg["live_trading"] else "paper"
         price = fill_px(quote, side, "buy")
         stake = float(stake if stake is not None else cfg["stake_usd"])
+        ws = st["window_start"]  # captured BEFORE any network wait, so the trade belongs to this round
+        target, basis = st["window_open"], st["basis"]
         order: Dict[str, Any] = {}
-        slug = f"btc-updown-5m-{st['window_start']}"
+        slug = f"btc-updown-5m-{ws}"
         if mode == "live":
+            if ws + WINDOW - time.time() < 5:
+                raise RuntimeError("less than 5 seconds left in this round, too late for a live order")
             ok, reason = live_ready()
             if not ok:
                 raise RuntimeError(f"live trading not ready: {reason}")
@@ -1003,37 +1203,38 @@ async def open_position(side: str, quote: Dict[str, Any], *, manual: bool, confi
             check_breaker()
             if not cfg["live_trading"]:
                 raise RuntimeError("daily loss limit reached")
-            stake = min(stake, live_stake(price))
-            qty = int(stake // price)
-            if qty < 1:
-                raise RuntimeError("stake is too small to buy one contract (check balance and loss budget)")
-            slug = live_slug()
-            order = await asyncio.to_thread(live_buy, slug, side, price, qty)
-            shares: float = qty
-            filled = await asyncio.to_thread(live_fill_qty, order.get("order_id"), qty)
+            stake, limiter = live_stake(price, stake)
+            if stake < price + LIVE_SLIPPAGE:
+                raise RuntimeError(f"live stake is only ${stake:.2f} (set by {limiter}), not enough for one contract "
+                                   f"at about {pc(price)}")
+            route = await asyncio.to_thread(us_find_route, ws)
+            order = await asyncio.to_thread(live_buy, route, side, price, stake)
+            slug = order["slug"]
+            filled = order["filled"]
             if filled is None:
                 add_log("WARNING: could not verify the fill with the SDK, assuming a full fill.")
+                filled = order["qty"]
             elif filled <= 0:
                 await asyncio.to_thread(live_cancel, order.get("order_id"), slug)
-                raise RuntimeError("entry order did not fill in time, cancelled")
-            elif filled < qty:
-                await asyncio.to_thread(live_cancel, order.get("order_id"), slug)
-                shares = filled
+                raise RuntimeError(f"no fill: nobody sold {side} at {order['limit'] * 100:.0f}% or better, so nothing was bought")
+            shares: float = float(filled)
+            price = float(order["avg"])  # what we really paid on the US exchange
         else:
             shares = stake / price
         now = time.time()
-        ws = st["window_start"]
         st["win_trades"][ws] = st["win_trades"].get(ws, 0) + 1
         pos = {
-            "id": f"t{int(now * 1000)}", "mode": mode, "side": side, "slug": slug, "window_start": ws,
+            "id": f"t{int(now * 1000)}", "mode": mode, "side": side, "slug": slug, "inst": order.get("inst", "LONG"),
+            "window_start": ws,
             "opened_at": now, "entry": round(price, 4), "shares": shares, "stake": round(shares * price, 2),
-            "price_source": quote["source"], "btc_open": st["window_open"], "btc_at_entry": btc_adj(),
+            "price_source": quote["source"], "btc_open": target, "basis": basis, "btc_at_entry": btc_adj(),
             "move_pct_at_entry": round(move_pct, 4), "signal_source": "manual" if manual else cfg["signal_source"],
             "confidence": confidence, "manual": manual, "order_id": order.get("order_id"),
             "fee_pct": cfg["fee_pct"], "peak": round(price, 4), "inval_since": None, "tp_since": None,
             "n_in_window": st["win_trades"][ws],
         }
         st["position"] = pos
+        save_state()  # an open position survives a restart
         add_log(f"[{mode.upper()}] BUY {side} @ {price:.2f} x{shares:.2f} (${pos['stake']:.2f}) "
                 f"#{pos['n_in_window']} {'MANUAL' if manual else cfg['signal_source']}")
         log_event("entry", **{k: pos[k] for k in ("id", "mode", "side", "entry", "shares", "stake", "price_source",
@@ -1069,6 +1270,27 @@ async def close_position(price: float, reason: str, settle: bool = False,
         if pos["mode"] == "live" and not settle:
             try:
                 info = await asyncio.to_thread(live_sell, pos, price)
+                filled = float(info.get("filled") or 0)
+                if filled <= 0:
+                    raise RuntimeError(f"the sell didn't fill (no buyers near {pc(price)})")
+                price = float(info["avg"])  # what we really got on the US exchange
+                if filled < pos["shares"] - 1e-6:  # partly sold: book that part, keep trying with the rest
+                    frac = filled / pos["shares"]
+                    part_stake = pos["stake"] * frac
+                    fee = part_stake * pos["fee_pct"] / 100.0
+                    part = {**pos, "id": f"{pos['id']}p{int(time.time())}", "shares": filled, "stake": round(part_stake, 2),
+                            "exit": round(price, 4), "reason": f"{reason} (partial)", "fee": round(fee, 4),
+                            "pnl": round(filled * (price - pos["entry"]) - fee, 4), "closed_at": time.time(),
+                            "held_sec": round(time.time() - pos["opened_at"], 1), "btc_at_exit": btc_adj(),
+                            "close_order_id": info.get("order_id"), "settled": False}
+                    st["trades"].append(part)
+                    pos["shares"] -= filled
+                    pos["stake"] = round(pos["stake"] - part_stake, 2)
+                    st["close_fail_ts"] = time.time()
+                    save_state()
+                    add_log(f"[LIVE] partial sell: {filled:g} of {filled + pos['shares']:g} {pos['side']} at {price:.2f}; "
+                            f"retrying the rest")
+                    return None
             except Exception as e:  # noqa: BLE001
                 st["close_fail_ts"] = time.time()
                 st["live_error"] = str(e)
@@ -1129,20 +1351,43 @@ def log_odds_summary() -> None:
     st["ws_rej"].clear()
 
 
+def end_price(end: int) -> Optional[float]:
+    """Raw Coinbase price at a round's closing second (tick buffer first, then the per-second history)."""
+    return price_at(end) or hist_price_at(end)
+
+
+async def settle_position(use_quote: bool) -> None:
+    """Settle the open position at the end of ITS round: $1 if it won, $0 if it lost."""
+    pos = st["position"]
+    if pos is None:
+        return
+    end = pos["window_start"] + WINDOW
+    q = st["last_quote"] or {}
+    mid = q.get(pos["side"].lower())
+    won = None
+    if use_quote and q.get("source") not in (None, "estimated") and mid is not None and (mid >= 0.9 or mid <= 0.1):
+        won = mid >= 0.9  # the market's own final price is the best read on the real settlement
+    else:
+        px = end_price(end)
+        target = pos.get("btc_open")
+        if px is not None and target:
+            won = (pos["side"] == "UP") == (px + pos.get("basis", 0.0) >= target)
+    if won is None:  # no price for that second (feed gap or restart): book it at the last price we saw, flagged
+        last = mid if use_quote and mid is not None else pos.get("peak", pos["entry"])
+        await close_position(float(last), "round ended, result unknown (no price at the close)", settle=True)
+        return
+    await close_position(1.0 if won else 0.0, f"window expired ({'won' if won else 'lost'})", settle=True)
+
+
 async def on_new_window(ws: int, elapsed: float, btc: float) -> None:
     log_odds_summary()
     pos = st["position"]
     if pos is not None and st["window_start"] is not None:
-        q = st["last_quote"] or {}
-        mid = q.get(pos["side"].lower())
-        if q.get("source") not in (None, "estimated") and mid is not None and (mid >= 0.9 or mid <= 0.1):
-            won = mid >= 0.9  # the market's own final price is the best read on the real settlement
-        else:
-            final = (price_at(ws) or btc) + st["basis"]
-            won = (pos["side"] == "UP") == (final >= (st["window_open"] or final))
-        await close_position(1.0 if won else 0.0, f"window expired ({'won' if won else 'lost'})", settle=True)
-    if st["window_start"] is not None and st["window_open"] and not st["partial"]:
-        final = (price_at(ws) or btc) + st["basis"]
+        await settle_position(use_quote=pos["window_start"] == st["window_start"])
+    st["mid_hist"].clear()  # last round's 95% vs this round's 50% is not a "falling knife"
+    end_px = end_price(st["window_start"] + WINDOW) if st["window_start"] is not None else None
+    if st["window_start"] is not None and st["window_open"] and not st["partial"] and end_px is not None:
+        final = end_px + st["basis"]
         outcome = "UP" if final >= st["window_open"] else "DOWN"
         st["rounds"].append({"ws": st["window_start"], "outcome": outcome, "terry": st["round_terry"], "mom": st["round_mom"]})
         del st["rounds"][:-200]
@@ -1169,9 +1414,14 @@ async def manage_position(q: Dict[str, Any], elapsed: float, move: float) -> Non
     """Exits are driven by the target-to-BTC gap first, contract price second (rules live in strategy.py)."""
     pos, now = st["position"], time.time()
     side = pos["side"]
+    if q["source"] == "estimated":
+        think(f"hold{pos['id']}:blind", f"Holding {side}: no real market price right now, so I won't sell at a guess. "
+                                        f"I'll act as soon as real prices are back.", "info")
+        return
     mid, bid = q[side.lower()], fill_px(q, side, "sell")
     same = price_class(q["source"]) == price_class(pos["price_source"])
-    reason, state = strat.exit_reason(cfg, pos, q, elapsed, move, now, same)
+    recent = [p[1] + st["basis"] for p in st["history"][-12:]]
+    reason, state = strat.exit_reason(cfg, pos, q, elapsed, move, now, same, recent)
     if reason:
         if now - st["close_fail_ts"] >= 3:
             await close_position(bid, reason)
@@ -1216,9 +1466,13 @@ async def consider_entry(q: Dict[str, Any], elapsed: float, move: float, res) ->
     side, p, edge, G = res
     ws, now = st["window_start"], time.time()
     bad = next((g for g in G if not g["ok"]), None)
-    st["decisions"].append({"t": int(now), "e": round(elapsed), "w": ws, "side": side, "ok": bad is None,
-                            "gates": [{k: g[k] for k in ("key", "label", "ok", "note", "fix") if k in g} for g in G
-                                      if not g["ok"]][:3], "p": None if p is None else round(p, 3)})
+    rec = {"t": int(now), "e": round(elapsed), "w": ws, "side": side, "ok": bad is None,
+           "gates": [{k: g[k] for k in ("key", "label", "ok", "note", "fix") if k in g} for g in G if not g["ok"]][:3],
+           "p": None if p is None else round(p, 3)}
+    if st["decisions"] and st["decisions"][-1]["t"] == rec["t"]:
+        st["decisions"][-1] = rec  # one record per second, so /why reaches back the full 25 minutes
+    else:
+        st["decisions"].append(rec)
     del st["decisions"][:-1500]
     if bad:
         return think(f"gate:{bad['key']}:{side}", f"Waiting. {bad['label']}." + (f" {bad['note']}" if bad["note"] else ""))
@@ -1278,6 +1532,8 @@ async def tick() -> None:
     elapsed = now - ws
     if st["window_start"] != ws:
         await on_new_window(ws, elapsed, btc)
+    if st["position"] is not None and st["position"]["window_start"] != ws:
+        await settle_position(use_quote=False)
     open_price = st["window_open"]
     move = (btc + st["basis"] - open_price) / open_price * 100.0
     q = get_quote(WINDOW - elapsed, move)
@@ -1285,7 +1541,7 @@ async def tick() -> None:
     if new_second:
         record_tick(ts, btc, q)
         st["src_count"][q["source"]] += 1
-    if q["source"] != "estimated":
+    if q["source"] != "estimated" and new_second:
         st["mid_hist"].append((now, q["up"], q["down"]))
     if new_second:
         total = q["up"] + q["down"]
@@ -1408,6 +1664,7 @@ async def pm_ws_task() -> None:
         try:
             async with websockets.connect(PM_WS_URL, ping_interval=None, max_size=2 ** 22) as ws:
                 st["pm_sub"] = set()
+                st["books"].clear()
                 st["pm_status"] = "connected"
 
                 async def pinger():
@@ -1436,10 +1693,10 @@ async def pm_ws_task() -> None:
 
                 helpers = [asyncio.create_task(pinger()), asyncio.create_task(subscriber())]
                 async for raw in ws:
-                    st["pm_last_msg"] = time.time()
                     delay = 1.0
                     if raw in ("PONG", b"PONG"):
-                        continue
+                        continue  # keep-alive only: does not prove the book is fresh
+                    st["pm_last_msg"] = time.time()
                     try:
                         data = json.loads(raw)
                     except Exception:  # noqa: BLE001
@@ -1662,48 +1919,19 @@ async def lab_task() -> None:
 
 
 # ============================================================ US MARKETS ==
-US_GATEWAY = os.environ.get("PM_US_GATEWAY", "https://gateway.polymarket.us")
-
-
-def gateway_probe() -> Dict[str, Any]:
-    """Public (no key) look at the US exchange's market lists, to learn how 5-minute BTC markets are named there."""
-    out: Dict[str, Any] = {}
-    for path in ("/v1/search?q=bitcoin", "/v1/search?q=btc%20up%20or%20down", "/v1/markets?limit=100&category=crypto",
-                 "/v1/events?limit=100&category=crypto", "/v1/series"):
-        try:
-            r = requests.get(US_GATEWAY + path, timeout=8, headers={"Accept": "application/json"})
-            txt = r.text
-            row: Dict[str, Any] = {"status": r.status_code, "size": len(txt)}
-            low = txt.lower()
-            snips = []
-            for word in ("updown", "up-or-down", "5m", "btc", "bitcoin"):
-                i = low.find(word)
-                if i >= 0 and len(snips) < 3:
-                    snips.append(txt[max(0, i - 200): i + 300])
-            row["snippets"] = snips
-            if not snips:
-                row["head"] = txt[:300]
-            out[path] = row
-        except Exception as e:  # noqa: BLE001
-            out[path] = {"error": f"{type(e).__name__}: {e}"[:200]}
-    return out
-
-
 async def us_scan_task() -> None:
-    """Once after boot: write what the US exchange lists for BTC into the logs (read-only, places no order)."""
+    """Once after boot: find this round's Polymarket US market and write the result to the logs (read-only)."""
     await asyncio.sleep(25)
-    res: Dict[str, Any] = {"ts": int(time.time()), "gateway": await asyncio.to_thread(gateway_probe)}
-    if linked():
-        try:
-            res["sdk"] = await asyncio.to_thread(discover_us_markets)
-        except Exception as e:  # noqa: BLE001
-            res["sdk"] = {"error": describe_exc(e)}
+    if not linked():
+        return
+    ws = window_of(time.time())
+    try:
+        r = await asyncio.to_thread(us_find_route, ws)
+        res = {k: r.get(k) for k in ("event", "title", "UP", "DOWN")}
+    except Exception as e:  # noqa: BLE001
+        res = {"error": str(e)[:300], "miss": st["us_last_miss"]}
     st["us_scan"] = res
-    for path, row in res["gateway"].items():
-        print(f"USMKT gateway {path}: " + json.dumps(row, default=str)[:1500], flush=True)
-    sdk = res.get("sdk") or {}
-    for k, v in sdk.items():
-        print(f"USMKT sdk {k}: " + json.dumps(v, default=str)[:1500], flush=True)
+    print("USMKT route this round: " + json.dumps(res, default=str)[:3000], flush=True)
 
 
 async def engine() -> None:
@@ -1975,6 +2203,12 @@ async def update_config(update: ConfigUpdate, x_admin_token: str = Header(defaul
     require_auth(x_admin_token)
     data = dump(update)
     confirm = data.pop("confirm_live", None)
+    try:  # check every value first, so a bad one can't leave half the change applied
+        for key, value in data.items():
+            if key != "live_trading":
+                clean_value(key, value)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
     try:
         for key, value in data.items():
             if key == "live_trading":
@@ -2042,64 +2276,6 @@ async def delete_preset(body: PresetDelete, x_admin_token: str = Header(default=
     return {"status": "success"}
 
 
-def discover_us_markets() -> Dict[str, Any]:
-    """Read-only: ask the US exchange what BTC / crypto markets it actually lists, so we can find the right slug."""
-    import inspect
-    res: Dict[str, Any] = {}
-    try:
-        client = get_client()
-    except Exception as e:  # noqa: BLE001
-        return {"error": describe_exc(e)}
-    sigs: Dict[str, str] = {}
-    for part in ("markets", "events", "series", "search"):
-        obj = getattr(client, part, None)
-        for m in [x for x in dir(obj) if not x.startswith("_")][:12]:
-            fn = getattr(obj, m, None)
-            if callable(fn):
-                try:
-                    sigs[f"{part}.{m}"] = str(inspect.signature(fn))[:160]
-                except Exception:  # noqa: BLE001
-                    sigs[f"{part}.{m}"] = "?"
-    res["signatures"] = sigs
-    hits: List[Dict[str, Any]] = []
-    keys = ("slug", "question", "title", "ticker", "name", "id", "endDate", "closed", "active", "category")
-
-    def scan(label: str, data: Any) -> None:
-        data = to_plain(data)
-        txt = json.dumps(data, default=str)
-        res[f"{label}_size"] = len(txt)
-        low = txt.lower()
-        for word in ("btc", "bitcoin", "crypto", "updown", "up-or-down"):
-            i = low.find(word)
-            if i >= 0:
-                res.setdefault(f"{label}_snippets", []).append(txt[max(0, i - 160): i + 200])
-        stack = [data]
-        while stack and len(hits) < 25:
-            x = stack.pop()
-            if isinstance(x, dict):
-                blob = json.dumps(x, default=str).lower()
-                if ("btc" in blob or "bitcoin" in blob) and any(k in x for k in ("slug", "ticker")):
-                    hits.append({"from": label, **{k: x.get(k) for k in keys if k in x}})
-                stack.extend(v for v in x.values() if isinstance(v, (dict, list)))
-            elif isinstance(x, list):
-                stack.extend(x)
-
-    calls = [("search", "query", ("bitcoin",), {}), ("search", "query", (), {"query": "bitcoin"}),
-             ("search", "query", (), {"q": "bitcoin"}), ("search", "search", ("bitcoin",), {}),
-             ("series", "list", (), {}), ("events", "list", (), {}), ("markets", "list", (), {})]
-    for part, meth, args, kw in calls:
-        fn = getattr(getattr(client, part, None), meth, None)
-        if not callable(fn):
-            continue
-        label = f"{part}.{meth}" + ("(kw)" if kw else "")
-        try:
-            scan(label, fn(*args, **kw))
-        except Exception as e:  # noqa: BLE001
-            res[f"{label}_error"] = describe_exc(e)[:200]
-    res["btc_matches"] = hits
-    return res
-
-
 @app.get("/live-check")
 async def live_check(x_admin_token: str = Header(default="")):
     """Safe read-only check of the live setup: credentials, balance, this round's market on the exchange. Places NO order."""
@@ -2107,28 +2283,25 @@ async def live_check(x_admin_token: str = Header(default="")):
     out: Dict[str, Any] = {"live_trading": cfg["live_trading"], "sdk_installed": PolymarketUS is not None}
     ok, reason = live_ready()
     out["live_ready"], out["live_ready_reason"] = ok, reason
-    slug = live_slug()
-    out["slug"] = slug
+    ws = st["window_start"] or window_of(time.time())
     try:
-        client = get_client()
-        m = await asyncio.to_thread(client.markets.retrieve_by_slug, slug)
-        plain = to_plain(m)
+        r = await asyncio.to_thread(us_find_route, ws)
         out["market_found"] = True
-        out["market"] = {k: (v if isinstance(v, (str, int, float, bool)) or v is None else str(v)[:120])
-                         for k, v in (plain.items() if isinstance(plain, dict) else [])}
-        for ep in ("book", "orderbook", "order_book"):
-            fn = getattr(getattr(client, "markets", None), ep, None) or getattr(client, ep, None)
-            if callable(fn):
-                try:
-                    out["book"] = str(to_plain(await asyncio.to_thread(fn, slug)))[:600]
-                except Exception as e:  # noqa: BLE001
-                    out["book_error"] = describe_exc(e)
-                break
+        out["round"] = {k: r.get(k) for k in ("event", "title", "UP", "DOWN")}
+        for side in ("UP", "DOWN"):
+            slug, inst = r[side]
+            try:
+                out[f"{side.lower()}_price_on_us"] = {
+                    "buy": await asyncio.to_thread(us_side_px, slug, inst, "buy"),
+                    "sell": await asyncio.to_thread(us_side_px, slug, inst, "sell")}
+            except Exception as e:  # noqa: BLE001
+                out[f"{side.lower()}_price_error"] = describe_exc(e)[:300]
+        q = st["last_quote"] or {}
+        out["signal_feed_prices"] = {"up_ask": q.get("up_ask"), "down_ask": q.get("down_ask"), "source": q.get("source")}
     except Exception as e:  # noqa: BLE001
         out["market_found"] = False
-        out["market_error"] = describe_exc(e)
-    if not out.get("market_found"):
-        out["discovery"] = await asyncio.to_thread(discover_us_markets)
+        out["market_error"] = str(e)[:400]
+        out["details"] = st["us_last_miss"]
     try:
         out["account"] = await asyncio.to_thread(fetch_account)
     except Exception as e:  # noqa: BLE001
@@ -2209,9 +2382,10 @@ async def manual_trade(req: ManualTrade, x_admin_token: str = Header(default="")
             warns.append("This price is an ESTIMATE, not a real market price.")
         if warns:
             raise HTTPException(status_code=409, detail=" ".join(warns))
+    stake = None if req.stake_usd is None else clean_value("stake_usd", req.stake_usd)
     try:
         pos = await open_position(side, q, manual=True, confidence=None, move_pct=st["last_move"],
-                                  stake=req.stake_usd, why="You told me to buy this one.")
+                                  stake=stake, why="You told me to buy this one.")
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(e))
     return {"status": "success", "position": pos}

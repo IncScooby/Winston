@@ -128,14 +128,18 @@ def load_windows(paths: List[Path], max_windows: int = MAX_WINDOWS) -> List[Dict
                 ws, i = r.get("ws"), int(r["ts"] - (r.get("ws") or 0))
                 if ws is None or not 0 <= i < WINDOW:
                     continue
-                targets.setdefault(ws, r["target"])
-                by[ws][i] = {"btc": r["btc"] + (r.get("basis") or 0), "up": r["up"], "down": r["down"],
+                targets[ws] = r["target"]  # last row wins: the round's final target
+                # gap to this row's own target (basis changes once Terry's target is adopted); re-based below
+                by[ws][i] = {"gap": r["btc"] + (r.get("basis") or 0) - r["target"], "up": r["up"], "down": r["down"],
                              "ub": r.get("ub"), "ua": r.get("ua"), "db": r.get("db"), "da": r.get("da")}
     wins = []
     for ws in sorted(by)[-max_windows:]:
         rows = by[ws]
         if len(rows) < 240 or min(rows) > 10:
             continue
+        T = targets[ws]
+        for row in rows.values():
+            row["btc"] = row.pop("gap") + T
         sec, last = [], None
         for i in range(WINDOW):
             last = rows.get(i, last)
@@ -186,7 +190,7 @@ def lag_study(wins: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 # --------------------------------------------------------------- backtests ----
 def sim_cfg(base: Dict[str, Any]) -> Dict[str, Any]:
-    c = {**B.V7, **{k: v for k, v in base.items() if k in B.V7 or k in S.V8_FALLBACK}}
+    c = {**B.V7, **base}
     c["signal_source"] = "momentum"  # replay can only rebuild the momentum signal
     c["live_trading"] = False
     c["paused"] = False
@@ -222,6 +226,12 @@ VARIANTS = [  # (label, change) applied one at a time to the CURRENT settings
     ("win chance 70%+", {"min_win_prob": 0.70}), ("edge 5 pts+", {"min_edge": 0.05}),
     ("confirm 1s", {"confirm_sec": 1.0}), ("confirm 4s", {"confirm_sec": 4.0}),
     ("2 trades per round", {"max_trades_per_window": 2}), ("min BTC move 0.01%", {"min_btc_move": 0.01}),
+    ("start entering at 30s", {"entry_min_sec": 30}), ("start entering at 45s", {"entry_min_sec": 45}),
+    ("quick exit 0.02% in 2s", {"rev_exit_pct": 0.02, "rev_window_sec": 2}),
+    ("quick exit 0.03% in 3s", {"rev_exit_pct": 0.03, "rev_window_sec": 3}),
+    ("quick exit 0.04% in 3s", {"rev_exit_pct": 0.04, "rev_window_sec": 3}),
+    ("quick exit 0.05% in 5s", {"rev_exit_pct": 0.05, "rev_window_sec": 5}),
+    ("quick exit 0.03% + stop 8", {"rev_exit_pct": 0.03, "rev_window_sec": 3, "stop_loss": 0.08}),
 ]
 
 
