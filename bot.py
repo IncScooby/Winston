@@ -1782,7 +1782,7 @@ def build_state(since: Optional[int] = None) -> Dict[str, Any]:
 
 @app.get("/")
 async def index():
-    return FileResponse(BASE_DIR / "index.html")
+    return FileResponse(BASE_DIR / "index.html", headers={"Cache-Control": "no-cache, must-revalidate"})  # always fetch the latest page after an update
 
 
 @app.get("/export")
