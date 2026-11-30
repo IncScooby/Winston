@@ -91,7 +91,7 @@ input[type=range]{-webkit-appearance:none;appearance:none;flex:1;min-width:0;hei
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:var(--tx);border:3px solid var(--sk)}
 input[type=range]::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:var(--tx);border:3px solid var(--sk)}
 .num{width:80px;background:var(--pn2);border:1px solid var(--ln);color:var(--tx);border-radius:7px;padding:4px 6px;font:500 12px var(--mono)}
-input[type=text],input[type=password]{width:100%;background:var(--pn2);border:1px solid var(--ln2);color:var(--tx);padding:10px;border-radius:9px;font:inherit}
+input[type=text],input[type=password],input[type=email]{width:100%;background:var(--pn2);border:1px solid var(--ln2);color:var(--tx);padding:10px;border-radius:9px;font:inherit}
 .gate{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;margin:8px 0 14px;font-size:12px}@media(max-width:700px){.gate{grid-template-columns:1fr}}
 .gate div{display:flex;gap:8px;align-items:flex-start;padding:7px 10px;border-radius:8px;background:var(--pn2);border:1px solid var(--ln)}.gate .ic{margin-top:1px}
 .gate .ok .ic{color:var(--up)}.gate .no{border-color:rgba(255,107,107,.35)}.gate .no .ic{color:var(--dn)}.gate .no span{color:#ffd2d2}
@@ -212,6 +212,74 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 .lab h4{margin:12px 0 4px;font-size:13px}.lab .sug{margin:10px 0;padding:8px 10px;border:1px solid var(--ln2);border-radius:8px}.lab .sug ul{margin:6px 0 8px 18px;padding:0;font-size:13px}.lab .lt{overflow-x:auto;-webkit-overflow-scrolling:touch}
 .lab table{border-collapse:collapse;font:12px var(--mono);white-space:nowrap}.lab td,.lab th{padding:3px 8px;text-align:right;border-bottom:1px solid var(--ln2)}
 .lab td:first-child,.lab th:first-child{text-align:left}.lab tr.hi td{background:rgba(80,220,160,.12)}.lab .row{gap:8px;flex-wrap:wrap;align-items:center}
+
+/* ===== accounts: login screen, terms viewer, account chip, owner's users tab ===== */
+[hidden]{display:none!important}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+body.locked #app{display:none}
+.auth{position:fixed;inset:0;z-index:40;display:flex;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom));background:radial-gradient(900px 480px at 50% -10%,#16233a 0%,transparent 65%),var(--bg)}
+[data-theme=vice] .auth{background:linear-gradient(rgba(16,5,28,.1),rgba(16,5,28,.5))}
+.authBox{margin:auto;width:100%;max-width:420px;padding:24px 20px 14px;border-radius:18px;border:1px solid var(--ln2);background:linear-gradient(180deg,var(--pn),var(--pn2));box-shadow:0 20px 60px rgba(0,0,0,.45);animation:authIn .35s ease both}
+@keyframes authIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+[data-theme=vice] .authBox{background:linear-gradient(180deg,rgba(38,12,70,.93),rgba(20,7,42,.95));border-color:#ff3d9a99;box-shadow:0 0 0 1px #2ef2d026,0 0 44px #ff3d9a44,0 24px 60px rgba(8,0,20,.6);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.authBrand{text-align:center;margin:0 0 18px}
+.authBrand b{display:block;font:800 28px/1.1 var(--ui);letter-spacing:-.01em}
+.authBrand i{display:block;width:120px;height:3px;margin:10px auto 8px;border-radius:3px;background:linear-gradient(90deg,var(--sk),var(--up))}
+.authBrand small{display:block;color:var(--mu);font-size:13px}
+[data-theme=vice] .authBrand b{font:400 clamp(32px,10vw,42px)/1.1 Bungee,sans-serif;letter-spacing:.06em;color:#fff4fb;text-shadow:2px 0 #ff3d9a,-2px 0 #2ef2d0,0 0 24px #ff3d9a99}
+[data-theme=vice] .authBrand i{background:linear-gradient(90deg,#ff3d9a,#2ef2d0);box-shadow:0 0 12px #ff3d9a}
+[data-theme=vice] .authBrand small{font:400 11px "Bungee Inline",Bungee,sans-serif;letter-spacing:.28em}
+.auth .seg{margin:0 0 18px}.auth .seg button{min-height:44px;font-size:15px;font-weight:700}
+.fld{display:block;margin:0 0 14px}.fld>label,.fld>span{display:block;font-size:13px;font-weight:700;color:var(--mu);margin:0 0 6px}
+.fld input{min-height:46px;font-size:16px;padding:10px 12px}
+.fld small{display:block;color:var(--mu);font-size:12px;margin-top:6px}
+.fld input[aria-invalid=true]{border-color:var(--dn);box-shadow:0 0 0 1px var(--dn)}
+[data-theme=vice] .fld input{background:#12062299;border-color:var(--ln2)}[data-theme=vice] .fld input:focus{border-color:var(--cy);outline:0;box-shadow:0 0 0 1px var(--cy),0 0 14px #2ef2d044}
+.pw{position:relative}.pw input{padding-right:76px}
+.pw button{position:absolute;right:3px;top:3px;bottom:3px;min-width:64px;min-height:0;border:0;border-radius:7px;background:transparent;color:var(--sk);font:700 13px var(--ui)}
+[data-theme=vice] .pw button{color:var(--cy)}
+.chk{display:flex;align-items:flex-start;gap:11px;min-height:44px;padding:10px 0;font-size:14px;line-height:1.45;cursor:pointer}
+.chk input{width:20px;height:20px;margin:0;flex:none;accent-color:var(--sk)}[data-theme=vice] .chk input{accent-color:var(--hot)}
+.chk a{color:var(--up);font-weight:700;text-decoration:underline;text-underline-offset:3px;padding:12px 0;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.aerr{margin:4px 0 12px;padding:9px 12px;border-radius:9px;background:rgba(255,107,107,.12);border:1px solid rgba(255,107,107,.5);color:#ffd2d2;font-size:13px;font-weight:600;line-height:1.4}.aerr:empty{display:none}
+.go{width:100%;justify-content:center;min-height:48px;margin-top:6px;font-size:15px;font-weight:800}
+.btn.hotb{background:var(--sk);border-color:var(--sk);color:#08101c}.btn.hotb:hover:not(:disabled){background:#86b8ff;border-color:#86b8ff}
+[data-theme=vice] .btn.hotb{background:linear-gradient(135deg,#ff3d9a,#ff8a4d);border-color:transparent;color:#1a0630;box-shadow:0 0 18px #ff3d9a55}
+[data-theme=vice] .btn.hotb:hover:not(:disabled){box-shadow:0 0 24px #ff3d9a99}
+.authFoot{display:flex;justify-content:center;margin-top:8px;border-top:1px solid var(--ln);padding-top:6px}
+.alink{min-height:40px;padding:8px 14px;border:0;background:none;color:var(--mu);font:600 13px var(--ui);text-decoration:underline;text-underline-offset:3px}.alink:hover{color:var(--tx)}
+/* terms viewer */
+.sheet.tv{max-width:760px;display:flex;flex-direction:column;padding:0;overflow:hidden;max-height:min(90vh,900px)}
+@supports (height:1dvh){.sheet.tv{max-height:min(90dvh,900px)}}
+.tvHead{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px 12px 20px;border-bottom:1px solid var(--ln)}
+.sheet .tvHead h2{margin:0;font:800 18px/1.25 var(--ui)}
+.tvBody{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:4px 20px 22px}.tvBody:focus:not(:focus-visible){outline:0}
+.tvBody article{max-width:70ch;font:500 15px/1.55 Manrope,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--tx)}
+.tvBody h4{margin:20px 0 6px;font:800 16px/1.3 Manrope,system-ui,sans-serif;color:var(--tx)}
+.tvBody p{margin:0 0 10px}.tvBody .tver{margin:12px 0 0;color:var(--mu);font-size:13px}
+.tvBody .tpart{margin:30px 0 0;padding-top:18px;border-top:1px solid var(--ln2);font:800 18px/1.3 Manrope,system-ui,sans-serif;color:var(--tx)}
+.tvFoot{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding:12px 16px;border-top:1px solid var(--ln);background:var(--pn2)}
+.tvFoot .btn{min-height:44px;justify-content:center;padding:8px 16px}
+@media(max-width:520px){.tvFoot .btn{flex:1 1 auto}.tvHead{padding-left:16px}.tvBody{padding:4px 16px 20px}}
+[data-theme=vice] .sheet.tv{border-color:#ff3d9a88;box-shadow:0 0 40px #ff3d9a33}
+/* account chip + menu */
+.hb{display:flex;align-items:center;gap:10px;margin-left:auto;min-width:0}.acct{position:relative;min-width:0}
+.acctBtn{max-width:180px}.acctBtn span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acctMenu{position:absolute;right:0;max-width:calc(100vw - 32px);top:calc(100% + 6px);z-index:70;min-width:210px;padding:6px;border-radius:12px;border:1px solid var(--ln2);background:var(--pn);box-shadow:0 14px 40px rgba(0,0,0,.5)}
+.acctMenu.al{right:auto;left:0}.amh{padding:8px 10px 10px;margin-bottom:4px;border-bottom:1px solid var(--ln);font-size:12px;color:var(--mu)}.amh b{display:block;color:var(--tx);font-size:15px;word-break:break-all}
+.acctMenu button{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:8px 10px;border:0;border-radius:8px;background:none;font:600 14px var(--ui);text-align:left}
+.acctMenu button:hover,.acctMenu button:focus-visible{background:rgba(255,255,255,.07)}
+[data-theme=vice] .acctMenu{background:#1c0a33;border-color:#ff3d9a88;box-shadow:0 0 24px #ff3d9a33,0 14px 40px rgba(8,0,20,.6)}
+/* owner: users table */
+.utw{position:relative;overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;border:1px solid var(--ln);border-radius:10px}
+.ut{width:auto;min-width:100%}.ut th,.ut td{white-space:nowrap;padding:8px 12px;vertical-align:middle}.ut tbody tr{cursor:default}.ut tbody tr:last-child td{border-bottom:0}
+.ut .n{text-align:right;font-family:var(--mono)}.ut td small{display:block;color:var(--mu);font-size:11px;font-weight:500}
+.tgl{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 13px 0 8px;border-radius:99px;border:1px solid var(--ln2);background:var(--pn2);font:700 12px var(--ui);color:var(--mu)}
+.tgl i{position:relative;flex:none;width:34px;height:20px;border-radius:99px;background:var(--ln2);transition:background .15s}
+.tgl i::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:var(--tx);transition:transform .15s}
+.tgl[aria-checked=true]{color:var(--up);border-color:var(--up)}.tgl[aria-checked=true] i{background:var(--up)}.tgl[aria-checked=true] i::after{transform:translateX(14px);background:#06150f}
+.tgl:disabled{opacity:.5;cursor:wait}
+.btn.rm{min-height:40px;color:var(--dn);border-color:rgba(255,107,107,.5)}
 </style></head><body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
@@ -231,6 +299,10 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
 <symbol id="i-theme" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9c0-1.2-1-1.8-2-1.4a4 4 0 0 1-5.6-5.6C14 4 13.2 3 12 3z"/></symbol>
 <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+<symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c.8-4.2 4-6.5 8-6.5s7.2 2.3 8 6.5"/></symbol>
+<symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5M15.5 4.7a3.5 3.5 0 0 1 0 6.6M18 14.6c1.9.8 3.1 2.6 3.5 5.4"/></symbol>
+<symbol id="i-doc" viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6"/></symbol>
+<symbol id="i-out" viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M9 16l-4-4 4-4M5 12h11"/></symbol>
 </defs></svg>
 <div class="vibe" aria-hidden="true"><div class="sun"></div><div class="grid"></div><svg class="palm l" viewBox="0 0 220 520" fill="#12041f" aria-hidden="true"><path d="M104 520c4-120 6-230-6-330h14c8 100 8 210 14 330z"/><g><path d="M108 188C70 120 20 112-6 138c40-14 78-2 114 50z"/><path d="M108 188C80 96 52 56 14 52c30 18 56 56 94 136z"/><path d="M110 186C118 90 150 48 196 40c-40 14-66 52-86 146z"/><path d="M112 188c40-66 92-82 126-60-40-8-84 6-126 60z"/><path d="M108 190C60 170 26 190 8 226c34-26 66-30 100-36z"/><path d="M112 190c46-14 84 6 100 44-28-24-62-32-100-44z"/></g></svg><svg class="palm r" viewBox="0 0 220 520" fill="#12041f" aria-hidden="true"><path d="M104 520c4-120 6-230-6-330h14c8 100 8 210 14 330z"/><g><path d="M108 188C70 120 20 112-6 138c40-14 78-2 114 50z"/><path d="M108 188C80 96 52 56 14 52c30 18 56 56 94 136z"/><path d="M110 186C118 90 150 48 196 40c-40 14-66 52-86 146z"/><path d="M112 188c40-66 92-82 126-60-40-8-84 6-126 60z"/><path d="M108 190C60 170 26 190 8 226c34-26 66-30 100-36z"/><path d="M112 190c46-14 84 6 100 44-28-24-62-32-100-44z"/></g></svg></div><div class="vhs" aria-hidden="true"></div>
 <div class="flash" id="flash"></div>
@@ -242,8 +314,10 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 <div class="grow"></div>
 <span class="pill" id="bal" style="display:none"></span><span class="pill" id="conn">Connecting</span>
 <button class="mode" id="modeSw"><span id="modeTxt">PAPER</span></button>
+<div class="hb"><div class="acct" id="acctWrap" hidden><button class="btn acctBtn" id="acctBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="acctMenu"><svg class="ic"><use href="#i-user"/></svg><span id="acctName">Account</span></button>
+<div class="acctMenu" id="acctMenu" role="menu" hidden><div class="amh">Signed in as<b id="amName"></b><span id="amRole"></span></div><button role="menuitem" id="amTerms"><svg class="ic"><use href="#i-doc"/></svg>Terms</button><button role="menuitem" id="amOut"><svg class="ic"><use href="#i-out"/></svg>Log out</button></div></div>
 <button class="btn ico" id="themeBtn" title="Switch look" aria-label="Switch look"><svg class="ic"><use href="#i-theme"/></svg></button>
-<button class="btn ico" id="gear" title="Connection settings" aria-label="Connection settings"><svg class="ic"><use href="#i-gear"/></svg></button>
+<button class="btn ico" id="gear" title="Connection settings" aria-label="Connection settings"><svg class="ic"><use href="#i-gear"/></svg></button></div>
 </header>
 <div class="pnl" id="pnl" aria-live="polite"><div class="pl"><small>Winston is</small><b id="pnlBig">Up $0</b><span id="pnlSub"></span></div><div class="pr"><small>Today</small><b id="pnlDay">$0</b></div></div>
 <div class="strip" id="strip"></div>
@@ -267,7 +341,7 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 <div class="say"><svg class="ic"><use href="#i-cpu"/></svg><div><b>Winston</b> <span id="sayW">…</span></div></div>
 </div></div>
 <div class="card tabsc">
-<div class="tabs" id="tabs"><button data-t="ctl" class="on"><svg class="ic"><use href="#i-sliders"/></svg>Controls</button><button data-t="pro"><svg class="ic"><use href="#i-chart"/></svg>Pro chart</button><button data-t="trd"><svg class="ic"><use href="#i-wallet"/></svg>Trades</button><button data-t="str"><svg class="ic"><use href="#i-award"/></svg>Streaks</button><button data-t="brn"><svg class="ic"><use href="#i-cpu"/></svg>Signals</button><button data-t="log"><svg class="ic"><use href="#i-list"/></svg>Log</button></div>
+<div class="tabs" id="tabs"><button data-t="ctl" class="on"><svg class="ic"><use href="#i-sliders"/></svg>Controls</button><button data-t="pro"><svg class="ic"><use href="#i-chart"/></svg>Pro chart</button><button data-t="trd"><svg class="ic"><use href="#i-wallet"/></svg>Trades</button><button data-t="str"><svg class="ic"><use href="#i-award"/></svg>Streaks</button><button data-t="brn"><svg class="ic"><use href="#i-cpu"/></svg>Signals</button><button data-t="log"><svg class="ic"><use href="#i-list"/></svg>Log</button><button data-t="usr" id="tabUsr" hidden><svg class="ic"><use href="#i-users"/></svg>Users</button></div>
 <div class="pane on" id="p_ctl">
 <div class="mu" style="font-size:12px">Presets set every control at once. The highlighted one matches your current settings.</div>
 <div class="pre" id="pre"></div>
@@ -283,6 +357,7 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 <div class="pane" id="p_str"><div class="tiles" id="tiles"></div><h3>Past leans <span class="mu" style="font-weight:500">(recorded while this page is open)</span></h3><div id="leans"></div></div>
 <div class="pane" id="p_brn"><div class="two"><div class="brain"><h4><svg class="ic"><use href="#i-radio"/></svg>Terry</h4><div id="terryTxt">…</div></div><div class="brain"><h4><svg class="ic"><use href="#i-cpu"/></svg>Winston</h4><div id="think">…</div></div></div><div class="feed" id="feed"></div></div>
 <div class="pane" id="p_log"><pre id="liveOut" class="hint" hidden style="white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto;margin:0 0 8px;padding:10px;border:1px solid var(--ln2);border-radius:10px;background:var(--pn2);font:12px var(--mono)"></pre><div class="row" style="margin-bottom:8px"><button class="btn" id="dlData">Download data (zip)</button><button class="btn" id="liveChk">Check live setup</button><button class="btn" id="labBtn">Lab report</button><span class="hint">Recorded market rows, trade events and saved state, for backtesting.</span></div><div id="labOut" class="lab" hidden></div><div class="hint" id="oddsDiag" style="margin-bottom:8px"></div><pre id="log"></pre></div>
+<div class="pane" id="p_usr"><div class="row sp" style="margin-bottom:10px"><span class="hint" id="usrSt">Accounts on this desk.</span><button class="btn" id="usrReload">Refresh</button></div><div class="utw"><table class="ut"><thead><tr><th>Username</th><th>Joined</th><th>Last login</th><th>Mode</th><th class="n">Paper P&amp;L</th><th class="n">Live P&amp;L</th><th>Keys linked</th><th>Live access</th><th><span class="sr">Remove</span></th></tr></thead><tbody id="usrBody"></tbody></table></div><p class="hint" style="margin:10px 2px 0">Live access lets an account switch on real-money trading. Without it the account can only paper trade.</p></div>
 </div></div></div>
 
 <div class="modal" id="liveModal"><div class="sheet red"><h2>Go live with real money?</h2>
@@ -294,8 +369,30 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 <div class="modal" id="tradeModal"><div class="sheet"><div class="row sp"><h2 id="tmTitle" style="margin:0"></h2><button class="btn" id="tmClose">Close</button></div><dl class="dl" id="tmBody"></dl></div></div>
 <div class="modal" id="setModal"><div class="sheet"><h2>Connection</h2>
 <div class="mu" style="font-size:12px;margin-bottom:6px">Backend URL (leave as-is when this page is served by the bot)</div><input type="text" id="apiIn" autocomplete="off">
-<div class="mu" style="font-size:12px;margin:12px 0 6px">Admin token (your ADMIN_TOKEN)</div><input type="password" id="tokIn" autocomplete="off">
+<div class="mu" style="font-size:12px;margin:12px 0 6px">Owner key (the bot's ADMIN_TOKEN)</div><input type="password" id="tokIn" autocomplete="off">
 <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn" id="setCancel">Cancel</button><button class="btn pri" id="setSave">Save and connect</button></div></div></div>
+<div class="modal" id="termsModal"><div class="sheet tv" role="dialog" aria-modal="true" aria-labelledby="tvTitle"><div class="tvHead"><h2 id="tvTitle">Terms of Use</h2><button class="btn" id="tvClose">Close</button></div><div class="tvBody" id="tvBody" tabindex="0"></div><div class="tvFoot" id="tvFoot" hidden></div></div></div>
+<div class="auth" id="auth" hidden><div class="authBox">
+<div class="authBrand"><b>Winston</b><i></i><small>5-minute BTC desk</small></div>
+<div class="seg" id="authTabs" role="tablist"><button type="button" role="tab" data-a="in" class="on" aria-selected="true" aria-controls="fLogin">Log in</button><button type="button" role="tab" data-a="up" aria-selected="false" aria-controls="fSignup">Create account</button></div>
+<form id="fLogin" novalidate>
+<div class="fld"><label for="liUser">Username</label><input type="text" id="liUser" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64"></div>
+<div class="fld"><label for="liPass">Password</label><div class="pw"><input type="password" id="liPass" name="password" autocomplete="current-password"><button type="button" aria-pressed="false" aria-label="Show password">Show</button></div></div>
+<label class="chk"><input type="checkbox" id="liRem" checked><span>Remember me on this device</span></label>
+<div class="aerr" id="liErr" role="alert"></div>
+<button class="btn hotb go" type="submit" id="liGo">Log in</button>
+</form>
+<form id="fSignup" novalidate hidden>
+<div class="fld"><label for="suUser">Username</label><input type="text" id="suUser" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="24" aria-describedby="suUserH"><small id="suUserH">3 to 24 characters: letters, numbers or underscore.</small></div>
+<div class="fld"><label for="suPass">Password</label><div class="pw"><input type="password" id="suPass" name="password" autocomplete="new-password" aria-describedby="suPassH"><button type="button" aria-pressed="false" aria-label="Show password">Show</button></div><small id="suPassH">At least 8 characters.</small></div>
+<div class="fld"><label for="suMail">Email (optional, for account recovery)</label><input type="email" id="suMail" name="email" autocomplete="email" autocapitalize="none" spellcheck="false"></div>
+<label class="chk"><input type="checkbox" id="suTerms"><span>I have read and agree to the <a href="#" id="suTermsLink">Terms of Use and Risk Disclosure</a></span></label>
+<label class="chk"><input type="checkbox" id="suRem" checked><span>Remember me on this device</span></label>
+<div class="aerr" id="suErr" role="alert"></div>
+<button class="btn hotb go" type="submit" id="suGo" disabled>Create account</button>
+</form>
+<div class="authFoot"><button type="button" class="alink" id="ownerKey">Owner key</button></div>
+</div></div>
 <div id="toast"></div>
 
 <script>
@@ -303,8 +400,11 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 "use strict";
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}},lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
-let API=(lsGet("deskApi")||window.location.origin).replace(/\/+$/,""),TOKEN=lsGet("deskToken")||"";
+const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}},lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}},lsDel=k=>{try{localStorage.removeItem(k)}catch(e){}};
+const ssGet=k=>{try{return sessionStorage.getItem(k)}catch(e){return null}},ssSet=(k,v)=>{try{sessionStorage.setItem(k,v)}catch(e){}},ssDel=k=>{try{sessionStorage.removeItem(k)}catch(e){}};
+let API=(lsGet("deskApi")||window.location.origin).replace(/\/+$/,""),TOKEN=ssGet("deskToken")||lsGet("deskToken")||"";
+let AUTH=false,ME=null,TERMS=null,KEYTRY=false,TACC=0;
+const errMsg=d=>{const x=d&&(d.detail||d.message);return Array.isArray(x)?x.map(e=>e&&e.msg||String(e)).join(". "):x};
 let SC=null,CV=0,S=null,offset=0,busy=false,built=false,activeSl=null,lastClosed=null,lastBtc=0;
 const usd=x=>(x<0?"-":"+")+"$"+Math.abs(x).toFixed(2),plain=x=>"$"+Number(x).toFixed(2),money=x=>"$"+Number(x).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
 const pct=p=>p==null?"–":Math.round(p*100)+"%",cls=x=>x>=0?"up":"dn";
@@ -335,8 +435,8 @@ async function api(path,body){
  const o={headers:{"X-Admin-Token":TOKEN,"Content-Type":"application/json"},cache:"no-store"};
  if(body!==undefined){o.method="POST";o.body=JSON.stringify(body)}
  const r=await fetch(API+path,o);let d=null;try{d=await r.json()}catch(e){}
- if(r.status===401){openSet();throw new Error("Enter your admin token to connect.")}
- if(!r.ok)throw new Error((d&&(d.detail||d.message))||"Request failed ("+r.status+")");return d}
+ if(r.status===401){const m=KEYTRY?"That owner key was not accepted.":TOKEN?"Your session ended. Please log in again.":"";KEYTRY=false;clearToken();showAuth(m);throw new Error("Please log in.")}
+ if(!r.ok)throw new Error(errMsg(d)||"Request failed ("+r.status+")");return d}
 const post=(p,b)=>api(p,b===undefined?{}:b);
 function party(win){const f=$("flash");f.className="flash "+(win?"w":"l");setTimeout(()=>f.className="flash",950);
  if(!win){$("app").classList.add("shake");setTimeout(()=>$("app").classList.remove("shake"),400)}}
@@ -555,15 +655,22 @@ $("cash").onclick=async()=>{try{const r=await post("/cashout");toast("Cashed out
 $("modeSw").onclick=async()=>{
  if(!S)return;
  if(S.config.live_trading){try{await post("/config",{live_trading:false});toast("Back to paper mode");tick()}catch(e){toast(e.message,true)}return}
+ liveGate(openLive)};
+/* account checks before real money: owner approval, then the live-risk disclosure (the server enforces both too) */
+function liveGate(next){const me=S&&S.me;if(!me){next();return}
+ if(me.role!=="owner"&&!me.live_approved){toast("The owner has to approve live trading for your account first.",true);return}
+ if(!me.live_risk_accepted){openTerms("live",{accept:"I understand and accept",cancel:true,onAccept:async v=>{await post("/auth/accept-live-risk",{version:v});me.live_risk_accepted=true;if(S&&S.me)S.me.live_risk_accepted=true;next()}});return}
+ next()}
+function openLive(){if(!S)return;
  const c=S.config;
  $("lmStake").textContent=plain(Math.min(c.stake_usd,c.max_live_stake))+(c.stake_usd>c.max_live_stake?" (capped)":"");
  $("lmCap").textContent=plain(c.max_live_stake);$("lmLoss").textContent=plain(c.max_daily_loss)+" per day, then back to paper";
  $("lmSrc").textContent=c.signal_source==="smart"?"Smart (Terry + BTC)":c.signal_source==="terrycalls"?"Terry only":"Momentum";
  $("lmWarn").textContent=S.live.ready?"":"Not ready: "+S.live.reason+".";
- $("lmCheck").checked=false;$("lmGo").disabled=true;$("liveModal").classList.add("show")};
+ $("lmCheck").checked=false;$("lmGo").disabled=true;$("liveModal").classList.add("show")}
 $("lmCheck").onchange=()=>$("lmGo").disabled=!($("lmCheck").checked&&S&&S.live.ready);
 $("lmCancel").onclick=()=>$("liveModal").classList.remove("show");
-$("lmGo").onclick=async()=>{try{await post("/config",{live_trading:true,confirm_live:"GO LIVE"});$("liveModal").classList.remove("show");toast("Live mode on");tick()}catch(e){toast(e.message,true)}};
+$("lmGo").onclick=()=>liveGate(async()=>{try{await post("/config",{live_trading:true,confirm_live:"GO LIVE"});$("liveModal").classList.remove("show");toast("Live mode on");tick()}catch(e){toast(e.message,true)}});
 function openTrade(t){
  $("tmTitle").innerHTML=`<span class="side ${t.side}">${t.side}</span> ${t.mode==="live"?"Live":"Paper"} trade`;
  const n=v=>v?"$"+Number(v).toLocaleString():"–";
@@ -574,13 +681,114 @@ function openTrade(t){
  if(t.order_id)r.push(["Entry order",esc(t.order_id)]);if(t.close_order_id)r.push(["Exit order",esc(t.close_order_id)]);
  $("tmBody").innerHTML=r.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join("");$("tradeModal").classList.add("show")}
 $("tmClose").onclick=()=>$("tradeModal").classList.remove("show");
-document.querySelectorAll(".modal").forEach(m=>m.addEventListener("click",e=>{if(e.target===m&&m.id!=="liveModal")m.classList.remove("show")}));
+document.querySelectorAll(".modal").forEach(m=>m.addEventListener("click",e=>{if(e.target===m&&m.id!=="liveModal"&&!m.classList.contains("lock"))m.classList.remove("show")}));
 function openSet(){$("apiIn").value=API;$("tokIn").value=TOKEN;$("setModal").classList.add("show")}
+
+/* ===== accounts: login / sign-up screen, terms viewer, account menu, owner's users tab ===== */
+function setToken(t,rem){TOKEN=t||"";if(rem){lsSet("deskToken",TOKEN);ssDel("deskToken")}else{ssSet("deskToken",TOKEN);lsDel("deskToken")}}
+function clearToken(){TOKEN="";ssDel("deskToken");lsDel("deskToken")}
+/* public calls (terms, log in, sign up): no token, and a 401 here is a wrong password, not a lost session */
+async function pub(path,body){let r,d=null;
+ try{r=await fetch(API+path,body===undefined?{cache:"no-store"}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store"})}
+ catch(e){throw new Error("Can't reach Winston at "+API+". Check your connection.")}
+ try{d=await r.json()}catch(e){}
+ if(!r.ok)throw new Error(errMsg(d)||"Request failed ("+r.status+")");return d||{}}
+function authTab(a){document.querySelectorAll("#authTabs button").forEach(b=>{const on=b.dataset.a===a;b.classList.toggle("on",on);b.setAttribute("aria-selected",String(on))});
+ $("fLogin").hidden=a!=="in";$("fSignup").hidden=a!=="up";$("liErr").textContent="";$("suErr").textContent="";if(a==="up")getTerms().catch(()=>{})}
+document.querySelectorAll("#authTabs button").forEach(b=>b.onclick=()=>authTab(b.dataset.a));
+function showAuth(msg){
+ if(!AUTH){AUTH=true;S=null;SC=null;built=false;CV=0;lastClosed=null;applyMe(null);closeWhy();
+  ["liveModal","tradeModal","termsModal"].forEach(id=>$(id).classList.remove("show","lock"));
+  document.body.classList.add("locked");$("auth").hidden=false;authTab("in");$("liPass").value="";$("suPass").value="";
+  if(matchMedia("(pointer:fine)").matches)setTimeout(()=>{const u=$("liUser");(u.value?$("liPass"):u).focus()},60)}
+ if(msg)$("liErr").textContent=msg}
+function hideAuth(){AUTH=false;document.body.classList.remove("locked");$("auth").hidden=true;$("liPass").value="";$("suPass").value="";$("liErr").textContent="";$("suErr").textContent=""}
+function authed(d,rem){if(!d||!d.token)throw new Error("The server did not start a session. Please try again.");
+ setToken(d.token,rem);KEYTRY=false;hideAuth();if(d.user)applyMe(d.user);toast("Logged in as "+((d.user&&d.user.username)||"you"));tick()}
+function inv(id,bad){$(id).setAttribute("aria-invalid",bad?"true":"false")}
+$("fLogin").onsubmit=async e=>{e.preventDefault();const u=$("liUser").value.trim(),p=$("liPass").value,rem=$("liRem").checked,er=$("liErr"),go=$("liGo");er.textContent="";
+ if(!u||!p){er.textContent="Enter your username and password.";(u?$("liPass"):$("liUser")).focus();return}
+ go.disabled=true;go.textContent="Logging in…";
+ try{authed(await pub("/auth/login",{username:u,password:p,remember:rem}),rem)}catch(x){er.textContent=x.message}finally{go.disabled=false;go.textContent="Log in"}};
+const UNRE=/^[A-Za-z0-9_]{3,24}$/;
+$("suTerms").onchange=()=>$("suGo").disabled=!$("suTerms").checked;
+$("suTermsLink").onclick=e=>{e.preventDefault();openTerms("terms")};
+$("fSignup").onsubmit=async e=>{e.preventDefault();const u=$("suUser").value.trim(),p=$("suPass").value,em=$("suMail").value.trim(),rem=$("suRem").checked,er=$("suErr"),go=$("suGo");
+ er.textContent="";inv("suUser",0);inv("suPass",0);inv("suMail",0);
+ if(!UNRE.test(u)){inv("suUser",1);er.textContent="Usernames are 3 to 24 characters: letters, numbers or underscore.";return}
+ if(p.length<8){inv("suPass",1);er.textContent="Use a password of at least 8 characters.";return}
+ if(em&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)){inv("suMail",1);er.textContent="That email address does not look right. You can leave it empty.";return}
+ if(!$("suTerms").checked){er.textContent="Please agree to the Terms of Use and Risk Disclosure first.";return}
+ go.disabled=true;go.textContent="Creating account…";
+ try{const T=await getTerms();authed(await pub("/auth/signup",{username:u,password:p,email:em,accept_terms:true,terms_version:T.version,remember:rem}),rem)}
+ catch(x){er.textContent=x.message}finally{go.textContent="Create account";go.disabled=!$("suTerms").checked}};
+document.querySelectorAll(".pw button").forEach(b=>b.onclick=()=>{const i=b.previousElementSibling,sh=i.type==="password";i.type=sh?"text":"password";b.textContent=sh?"Hide":"Show";b.setAttribute("aria-pressed",String(sh));b.setAttribute("aria-label",sh?"Hide password":"Show password")});
+$("ownerKey").onclick=openSet;
+/* terms viewer: GET /terms -> {version,title,sections:[{h,p:[]}],live_risk:{version,title,sections}} */
+async function getTerms(fresh){if(!TERMS||fresh)TERMS=await pub("/terms");return TERMS}
+const tSecs=a=>(a||[]).map(s=>`<section>${s.h?`<h4>${esc(s.h)}</h4>`:""}${[].concat(s.p||[]).map(p=>`<p>${esc(p)}</p>`).join("")}</section>`).join("");
+async function openTerms(kind,o){o=o||{};const m=$("termsModal"),b=$("tvBody"),f=$("tvFoot"),live=kind==="live",lock=!!o.lock;
+ m.classList.toggle("lock",lock);$("tvClose").hidden=lock;$("tvTitle").textContent=live?"Live trading risk":"Terms of Use";
+ b.innerHTML='<article><p class="tver">Loading…</p></article>';f.hidden=true;f.innerHTML="";m.classList.add("show");
+ let T;try{T=await getTerms(o.fresh)}catch(e){b.innerHTML='<article><p class="tver">Could not load the terms. '+esc(e.message)+'</p></article>';f.hidden=false;f.innerHTML=(lock?'<button class="btn" id="tvOut">Log out</button>':"")+'<button class="btn" id="tvRetry">Try again</button>';$("tvRetry").onclick=()=>openTerms(kind,o);if(lock)$("tvOut").onclick=logout;return}
+ const doc=(live?T.live_risk:T)||{},lr=T.live_risk;
+ $("tvTitle").textContent=doc.title||(live?"Live trading risk":"Terms of Use");
+ b.innerHTML='<article>'+(doc.version!=null?`<p class="tver">Version ${esc(doc.version)}</p>`:"")+(live&&o.accept?'<p class="tver">Read this before Winston can place real orders for your account.</p>':"")+tSecs(doc.sections)
+  +(!live&&lr&&lr.sections?`<h3 class="tpart">${esc(lr.title||"Live trading risk")}</h3>${lr.version!=null?`<p class="tver">Version ${esc(lr.version)}. Applies when you switch on live trading.</p>`:""}${tSecs(lr.sections)}`:"")+'</article>';
+ b.scrollTop=0;
+ if(o.accept){f.hidden=false;f.innerHTML=(lock?'<button class="btn" id="tvOut">Log out</button>':o.cancel?'<button class="btn" id="tvNo">Cancel</button>':"")+`<button class="btn hotb" id="tvOk">${esc(o.accept)}</button>`;
+  if(lock)$("tvOut").onclick=logout;if($("tvNo"))$("tvNo").onclick=closeTerms;
+  const ok=$("tvOk");ok.onclick=async()=>{ok.disabled=true;try{await o.onAccept(doc.version);closeTerms()}catch(e){toast(e.message,true);ok.disabled=false}}}
+ try{(lock||o.accept?b:$("tvClose")).focus({preventScroll:true})}catch(e){}}
+function closeTerms(){$("termsModal").classList.remove("show","lock")}
+$("tvClose").onclick=closeTerms;
+/* account chip in the header */
+function closeMenu(){$("acctMenu").hidden=true;$("acctBtn").setAttribute("aria-expanded","false")}
+$("acctBtn").onclick=e=>{e.stopPropagation();const m=$("acctMenu"),o=m.hidden;m.hidden=!o;$("acctBtn").setAttribute("aria-expanded",String(o));
+ if(o){m.classList.remove("al");if(m.getBoundingClientRect().left<8)m.classList.add("al")}};
+document.addEventListener("click",e=>{if(!$("acctMenu").hidden&&!$("acctWrap").contains(e.target))closeMenu()});
+document.addEventListener("keydown",e=>{if(e.key!=="Escape")return;if(!$("acctMenu").hidden){closeMenu();$("acctBtn").focus();return}
+ const t=$("termsModal");if(t.classList.contains("show")&&!t.classList.contains("lock"))closeTerms()});
+$("amTerms").onclick=()=>{closeMenu();openTerms("terms")};
+async function logout(){closeMenu();const t=TOKEN;
+ try{if(t)await fetch(API+"/auth/logout",{method:"POST",headers:{"X-Admin-Token":t,"Content-Type":"application/json"},body:"{}",cache:"no-store"})}catch(e){}
+ clearToken();showAuth();toast("Logged out")}
+$("amOut").onclick=logout;
+function applyMe(me){ME=me||null;const own=!!me&&me.role==="owner";
+ $("acctWrap").hidden=!me;if(!me)closeMenu();
+ else{$("acctName").textContent=me.username||"Account";$("amName").textContent=me.username||"";$("amRole").textContent=own?"Owner":me.live_approved?"Live trading approved":"Paper trading"}
+ $("tabUsr").hidden=!own;if(!own&&$("tabUsr").classList.contains("on"))document.querySelector('#tabs [data-t="ctl"]').click();
+ if(me&&me.needs_terms&&!AUTH&&!$("termsModal").classList.contains("show")&&Date.now()-TACC>4000)
+  openTerms("terms",{lock:true,fresh:true,accept:"I agree",onAccept:async v=>{await post("/auth/accept-terms",{version:v});TACC=Date.now();if(S&&S.me)S.me.needs_terms=false;toast("Thanks. The updated terms are accepted.")}})}
+/* owner: Users tab */
+const when=v=>{if(v==null||v==="")return null;const d=new Date(typeof v==="number"?(v<1e11?v*1000:v):v);return isNaN(d)?null:d};
+const uPnl=x=>x==null?'<span class="mu">–</span>':`<b class="${cls(+x)}">${usd(+x)}</b>`;
+let ULOAD=0;
+async function loadUsers(){const b=$("usrBody"),st=$("usrSt"),n=++ULOAD;st.textContent="Loading accounts…";
+ let d;try{d=await api("/owner/users")}catch(e){if(n===ULOAD)st.textContent="Could not load accounts: "+e.message;return}
+ if(n!==ULOAD)return;const U=d.users||[],mine=u=>ME&&String(u.id)===String(ME.id);
+ st.textContent=U.length?U.length+" account"+(U.length===1?"":"s")+" on this desk.":"No accounts yet.";
+ b.innerHTML=U.map(u=>{const j=when(u.created),l=when(u.last_login),me=mine(u),id=esc(String(u.id));
+  return `<tr><td><b>${esc(u.username)}</b>${me?' <span class="tag">YOU</span>':""}${u.email?`<small>${esc(u.email)}</small>`:""}</td>`
+  +`<td>${j?esc(j.toLocaleDateString()):'<span class="mu">–</span>'}</td><td>${l?esc(l.toLocaleString([],{year:"numeric",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"})):'<span class="mu">Never</span>'}</td>`
+  +`<td><span class="tag ${u.mode==="live"?"live":""}">${esc(String(u.mode||"paper").toUpperCase())}</span></td><td class="n">${uPnl(u.pnl_paper)}</td><td class="n">${uPnl(u.pnl_live)}</td>`
+  +`<td>${u.has_keys?"Yes":'<span class="mu">No</span>'}</td>`
+  +`<td>${me?'<span class="mu">Owner</span>':`<button class="tgl" role="switch" aria-checked="${!!u.live_approved}" data-ap="${id}" aria-label="Live access for ${esc(u.username)}"><i></i><span>${u.live_approved?"On":"Off"}</span></button>`}</td>`
+  +`<td>${me?"":`<button class="btn rm" data-rm="${id}">Remove</button>`}</td></tr>`}).join("");
+ const find=x=>U.find(u=>String(u.id)===x);
+ b.querySelectorAll("[data-ap]").forEach(x=>x.onclick=async()=>{const u=find(x.dataset.ap);if(!u)return;x.disabled=true;
+  try{await post("/owner/users/approve",{id:u.id,approved:!u.live_approved});toast((u.live_approved?"Live access turned off for ":"Live access approved for ")+u.username)}catch(e){toast(e.message,true)}loadUsers()});
+ b.querySelectorAll("[data-rm]").forEach(x=>x.onclick=async()=>{const u=find(x.dataset.rm);if(!u||!confirm("Remove "+u.username+"? Their account and its history are deleted. This cannot be undone."))return;x.disabled=true;
+  try{await post("/owner/users/delete",{id:u.id});toast("Removed "+u.username)}catch(e){toast(e.message,true)}loadUsers()})}
+$("tabUsr").addEventListener("click",loadUsers);$("usrReload").onclick=loadUsers;
 (function(){const apply=t=>{document.documentElement.dataset.theme=t==="vice"?"vice":"";document.querySelector("meta[name=theme-color]").content=t==="vice"?"#2d0b4e":"#0b1018";
   const v=t==="vice";Object.assign(CL,v?{up:"#2ef2d0",dn:"#ff3d9a",am:"#ffb86b",sk:"#8ab0ff",mu:"#bb9fe0",tx:"#fff1fb",bg:"#12061f"}:{up:"#3ddc97",dn:"#ff6b6b",am:"#f2b84b",sk:"#6aa8ff",mu:"#8b97ab",tx:"#e8e6df",bg:"#0b1018"})};
  apply(lsGet("winstonTheme")===null||lsGet("winstonTheme")===undefined?"vice":lsGet("winstonTheme"));$("themeBtn").onclick=()=>{const n=document.documentElement.dataset.theme==="vice"?"":"vice";lsSet("winstonTheme",n||"plain");apply(n)}})();
 $("gear").onclick=openSet;$("setCancel").onclick=()=>$("setModal").classList.remove("show");
-$("setSave").onclick=()=>{API=($("apiIn").value.trim()||window.location.origin).replace(/\/+$/,"");TOKEN=$("tokIn").value.trim();lsSet("deskApi",API);lsSet("deskToken",TOKEN);$("setModal").classList.remove("show");SC=null;built=false;tick()};
+$("setSave").onclick=()=>{API=($("apiIn").value.trim()||window.location.origin).replace(/\/+$/,"");lsSet("deskApi",API);TERMS=null;
+ const k=$("tokIn").value.trim();if(k!==TOKEN){if(k){setToken(k,true);KEYTRY=true}else clearToken()}
+ $("setModal").classList.remove("show");SC=null;built=false;
+ if(!TOKEN){showAuth();return}if(AUTH)hideAuth();tick()};
 
 /* ===== lean tracking ===== */
 let LN=[];try{LN=JSON.parse(lsGet("leans")||"[]")}catch(e){}
@@ -655,15 +863,15 @@ setInterval(()=>{const e=(Date.now()/1000+offset)%300,l=300-e,c=S&&S.config;
  const lb=$("cdl");let tx="Round closes",k="";if(c){if(c.paused){tx="Paused";k="warn"}else if(e<c.entry_min_sec){tx="Waiting for the entry window";}else if(e<=c.entry_max_sec){tx="Entry window open";k="open"}else tx="Entries closed, managing exits"}
  if(lb.textContent!==tx)lb.textContent=tx;lb.className="cdl "+k},100);
 async function tick(){
- if(busy)return;busy=true;
- try{const d=await api("/state?rev="+(SC?SC.rev:""));
+ if(busy||AUTH)return;busy=true;
+ try{const d=await api("/state?rev="+(SC?SC.rev:""));if(AUTH)return;
   if(d.schema){SC={rev:d.static_rev,schema:d.schema,presets:d.presets,preset_keys:d.preset_keys};built=false}
-  S=SC?Object.assign(d,{schema:SC.schema,presets:SC.presets,preset_keys:SC.preset_keys}):d;offset=S.server_time-Date.now()/1000;render(S)}
- catch(e){console.error("Winston:",e);$("conn").className="pill bad";$("conn").textContent="● OFFLINE"}
+  S=SC?Object.assign(d,{schema:SC.schema,presets:SC.presets,preset_keys:SC.preset_keys}):d;offset=S.server_time-Date.now()/1000;KEYTRY=false;applyMe(S.me);render(S)}
+ catch(e){if(!AUTH){console.error("Winston:",e);$("conn").className="pill bad";$("conn").textContent="● OFFLINE"}}
  finally{busy=false}}
-if(!TOKEN)openSet();requestAnimationFrame(draw);tick();setInterval(tick,1000);
+if(!TOKEN)showAuth();requestAnimationFrame(draw);tick();setInterval(tick,1000);
 
-const TP={"#buyUp":"Buy UP: pays $1 per contract if BTC finishes this 5-minute round above the target.","#buyDown":"Buy DOWN: pays $1 per contract if BTC finishes below the target.","#cash":"Sell your open position right now at the current price.","#modeSw":"Switch between PAPER (fake money) and LIVE (real orders).","#pause":"Stop or resume automatic entries. Open positions still exit.","#scalpBtn":"ON: sell as soon as the bid reaches the take-profit target (high win rate, small wins). OFF: trail the price and let winners run.","#veto":"When ON, Winston can refuse a signal if the odds already price the move in.","#gear":"Backend URL and admin token.","#chT":"TARGET: the BTC price at the start of this round. UP wins if the end price is above it.","#chB":"Current BTC price from the feed.","#chG":"Gap between BTC now and the target.","#chW":"Which side is winning right now.","#ci":"Candle size in Candles mode.","#oddU":"Market odds for UP. 60% means 60 cents buys a $1 payout.","#oddD":"Market odds for DOWN.","#conn":"LIVE FEED = prices are fresh. STALE = no update for 8+ seconds.","[data-src=smart]":"Blend: BTC momentum is the base, Terry counts in proportion to how often he has been right lately. If Terry is late or wrong, momentum trades alone.","[data-src=terrycalls]":"Enter only when Terry makes a call.","[data-src=momentum]":"Enter based on BTC momentum vs the target.","[data-t=pro]":"Larger candlestick chart with volume, SMA20 and RSI.","[data-t=str]":"Win streaks and how often Winston's leans were right.","[data-t=brn]":"What Terry and Winston are thinking, with a live feed.","[data-m=glide]":"Smooth line chart with fill.","[data-m=candle]":"Candlestick chart for this round."};
+const TP={"#buyUp":"Buy UP: pays $1 per contract if BTC finishes this 5-minute round above the target.","#buyDown":"Buy DOWN: pays $1 per contract if BTC finishes below the target.","#cash":"Sell your open position right now at the current price.","#modeSw":"Switch between PAPER (fake money) and LIVE (real orders).","#pause":"Stop or resume automatic entries. Open positions still exit.","#scalpBtn":"ON: sell as soon as the bid reaches the take-profit target (high win rate, small wins). OFF: trail the price and let winners run.","#veto":"When ON, Winston can refuse a signal if the odds already price the move in.","#gear":"Backend URL and owner key.","#chT":"TARGET: the BTC price at the start of this round. UP wins if the end price is above it.","#chB":"Current BTC price from the feed.","#chG":"Gap between BTC now and the target.","#chW":"Which side is winning right now.","#ci":"Candle size in Candles mode.","#oddU":"Market odds for UP. 60% means 60 cents buys a $1 payout.","#oddD":"Market odds for DOWN.","#conn":"LIVE FEED = prices are fresh. STALE = no update for 8+ seconds.","[data-src=smart]":"Blend: BTC momentum is the base, Terry counts in proportion to how often he has been right lately. If Terry is late or wrong, momentum trades alone.","[data-src=terrycalls]":"Enter only when Terry makes a call.","[data-src=momentum]":"Enter based on BTC momentum vs the target.","[data-t=pro]":"Larger candlestick chart with volume, SMA20 and RSI.","[data-t=str]":"Win streaks and how often Winston's leans were right.","[data-t=brn]":"What Terry and Winston are thinking, with a live feed.","[data-m=glide]":"Smooth line chart with fill.","[data-m=candle]":"Candlestick chart for this round."};
 for(const q in TP){const e=document.querySelector(q);if(e)e.dataset.tip=TP[q]}
 /* pro chart */
 (()=>{const pc=$("pc"),x=pc.getContext("2d");pc.style.touchAction="none";
