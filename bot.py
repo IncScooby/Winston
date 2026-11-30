@@ -340,7 +340,7 @@ st: Dict[str, Any] = {
     "lab_status": "not run yet", "lab_running": False, "us_scan": None,
     "us_series": None, "us_routes": {}, "us_last_miss": None, "us_crypto_series": None,
     "us_long_is": None, "us_long_votes": [], "us_cmp_ws": None,
-    "community_status": "not run yet", "community_running": False,
+    "community_status": "not run yet", "community_running": False, "shared_presets": [],
     "logs_shared": [], "chat_shared": [], "last_kind_shared": {}, "prev_quote": None, "prev_ws": None,
     "user_ws": None, "ctx_lock": None, "mkt_client": None,
 }
@@ -2226,6 +2226,7 @@ async def clob_task() -> None:
 # ================================================================== LAB ==
 LAB_EVERY = max(1.0, float(os.environ.get("LAB_EVERY_HOURS", "12"))) * 3600
 LAB_FILE = DATA_DIR / "lab_report.json"
+SHARED_FILE = DATA_DIR / "shared_presets.json"
 COMMUNITY_FILE = DATA_DIR / "community_report.json"
 COMMUNITY_EVENTS = DATA_DIR / "community_events.jsonl"
 
@@ -2346,6 +2347,7 @@ async def lifespan(_app: FastAPI):
     st["lock"], st["evt"], st["acct_evt"] = asyncio.Lock(), asyncio.Event(), asyncio.Event()
     st["ctx_lock"] = asyncio.Lock()
     load_state()
+    load_shared()
     for u in ACC.users():
         load_user(u["id"])
     if ACC.users():
@@ -2493,7 +2495,8 @@ def track_summary() -> Dict[str, Any]:
 
 def static_rev() -> str:
     """Changes only when the controls schema or the preset list changes, so the dashboard can cache them."""
-    blob = json.dumps([SCHEMA_JSON, PRESET_LIST, st["my_presets"]], sort_keys=True, default=str)
+    blob = json.dumps([SCHEMA_JSON, PRESET_LIST, st["my_presets"], st["shared_presets"], ACTIVE["uid"] == OWNER],
+                      sort_keys=True, default=str)
     return hashlib.md5(blob.encode()).hexdigest()[:10]
 
 
@@ -2561,7 +2564,9 @@ def build_state(since: Optional[int] = None, have_rev: str = "") -> Dict[str, An
         built_in = PRESET_LIST if ACTIVE["uid"] == OWNER else [
             {**p, "label": "Owner's settings", "blurb": "The owner's own settings."} if p["id"] == "mine" else p
             for p in PRESET_LIST]
-        out["presets"] = built_in + [{**p, "custom": True} for p in st["my_presets"]]
+        owner = ACTIVE["uid"] == OWNER
+        out["presets"] = (built_in + [{**p, "shared": True, "can_unshare": owner} for p in st["shared_presets"]]
+                          + [{**p, "custom": True, "can_share": owner} for p in st["my_presets"]])
     return out
 
 
@@ -2743,6 +2748,88 @@ async def save_preset(body: PresetSave, x_admin_token: str = Header(default=""))
     save_state()
     add_log(f"Saved preset '{name}'.")
     return {"status": "success", "id": pid}
+
+
+def preset_blurb(v: Dict[str, Any]) -> str:
+    """A one-line description built from the preset's own numbers."""
+    bits = []
+    if v.get("take_profit") is not None:
+        bits.append(f"take profit {round(v['take_profit'] * 100)} pts")
+    if v.get("rev_exit_pct"):
+        bits.append(f"quick exit {v['rev_exit_pct']:g}% in {int(v.get('rev_window_sec', 3))}s")
+    if v.get("stop_loss") is not None:
+        bits.append(f"stop {v['stop_loss'] * 100:g} pts")
+    if v.get("entry_min_sec") is not None and v.get("entry_max_sec") is not None:
+        bits.append(f"enters {int(v['entry_min_sec'])}-{int(v['entry_max_sec'])}s")
+    if v.get("min_entry_price") is not None and v.get("max_entry_price") is not None:
+        bits.append(f"at {round(v['min_entry_price'] * 100)}-{round(v['max_entry_price'] * 100)}%")
+    return ("Shared by the owner: " + ", ".join(bits) + ".")[:160] if bits else "Shared by the owner."
+
+
+def save_shared() -> None:
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = SHARED_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"presets": st["shared_presets"], "migrated": st.get("shared_migrated", False)}))
+        tmp.replace(SHARED_FILE)
+    except Exception as e:  # noqa: BLE001
+        print(f"Could not save shared presets: {e}", flush=True)
+
+
+def share_preset(p: Dict[str, Any], label: str) -> Dict[str, Any]:
+    """Copy one of the owner's presets for everyone (without the owner's stake)."""
+    values = {k: v for k, v in (p.get("values") or {}).items() if k != "stake_usd"}
+    label = " ".join(label.split())[:24] or p.get("label", "Shared preset")
+    pid = "shared-" + "".join(ch for ch in label.lower() if ch.isalnum())[:16]
+    item = {"id": pid, "label": label, "blurb": preset_blurb(values), "values": values}
+    st["shared_presets"] = [x for x in st["shared_presets"] if x["id"] != pid] + [item]
+    save_shared()
+    log_shared(f"Owner shared the preset '{label}' with everyone: {json.dumps(values, default=str)}")
+    return item
+
+
+def load_shared() -> None:
+    """Load shared presets; once, share the owner's 'lab settings 1' as 'Lab Pick: Quick Exit' (asked 11/30)."""
+    try:
+        d = json.loads(SHARED_FILE.read_text()) if SHARED_FILE.exists() else {}
+        st["shared_presets"] = [p for p in d.get("presets", []) if isinstance(p, dict) and p.get("values")]
+        st["shared_migrated"] = bool(d.get("migrated"))
+    except Exception:  # noqa: BLE001
+        st["shared_presets"], st["shared_migrated"] = [], False
+    if not st["shared_migrated"]:
+        src = next((p for p in st["my_presets"] if " ".join(str(p.get("label", "")).lower().split()) == "lab settings 1"), None)
+        st["shared_migrated"] = True
+        if src:
+            share_preset(src, "Lab Pick: Quick Exit")
+        else:
+            save_shared()
+
+
+class PresetShare(BaseModel):
+    id: str
+    name: str = ""
+
+
+@app.post("/presets/share")
+@per_user
+async def preset_share(body: PresetShare, x_admin_token: str = Header(default="")):
+    if ACTIVE["uid"] != OWNER:
+        raise HTTPException(status_code=403, detail="Only the owner can share presets with everyone.")
+    src = next((p for p in st["my_presets"] if p["id"] == body.id), None)
+    if not src:
+        raise HTTPException(status_code=404, detail="That preset wasn't found.")
+    item = share_preset(src, body.name or src["label"])
+    return {"status": "success", "id": item["id"]}
+
+
+@app.post("/presets/unshare")
+@per_user
+async def preset_unshare(body: PresetDelete, x_admin_token: str = Header(default="")):
+    if ACTIVE["uid"] != OWNER:
+        raise HTTPException(status_code=403, detail="Only the owner can remove shared presets.")
+    st["shared_presets"] = [p for p in st["shared_presets"] if p["id"] != body.id]
+    save_shared()
+    return {"status": "success"}
 
 
 @app.post("/presets/delete")

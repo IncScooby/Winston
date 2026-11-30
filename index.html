@@ -280,6 +280,7 @@ body.locked #app{display:none}
 .tgl[aria-checked=true]{color:var(--up);border-color:var(--up)}.tgl[aria-checked=true] i{background:var(--up)}.tgl[aria-checked=true] i::after{transform:translateX(14px);background:#06150f}
 .tgl:disabled{opacity:.5;cursor:wait}
 .btn.rm{min-height:40px;color:var(--dn);border-color:rgba(255,107,107,.5)}
+.pre .del.shr{color:var(--up);border-color:var(--up)}.tagsh{display:inline-block;margin-left:6px;padding:1px 6px;border:1px solid var(--ln2);border-radius:6px;font-size:10px;font-weight:600;vertical-align:middle;opacity:.85}
 </style></head><body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
@@ -587,8 +588,13 @@ function buildSl(s){
   const n=$("n_"+k),lab=$("v_"+k);
   r.oninput=()=>{activeSl=k;n.value=r.value;lab.textContent=fmtV(c.fmt,r.value,c.step)};r.onchange=()=>sendCfg(k,+r.value);
   n.onfocus=()=>activeSl=k;n.onchange=()=>{const v=+n.value;if(n.value===""||isNaN(v))return;r.value=v;lab.textContent=fmtV(c.fmt,v,c.step);sendCfg(k,v)}}
- $("pre").innerHTML=(s.presets||[]).map(p=>`<button data-p="${esc(p.id)}" data-tip="${esc(p.blurb)}">${esc(p.label)}${p.custom?`<span class="del" data-del="${esc(p.id)}" role="button" aria-label="Delete ${esc(p.label)}">Delete</span>`:""}<small>${esc(p.blurb)}</small></button>`).join("");
- document.querySelectorAll("#pre .del").forEach(d=>d.onclick=async e=>{e.stopPropagation();if(!confirm("Delete this saved preset?"))return;
+ $("pre").innerHTML=(s.presets||[]).map(p=>`<button data-p="${esc(p.id)}" data-tip="${esc(p.blurb)}">${esc(p.label)}${p.shared?`<span class="tagsh">For everyone</span>`:""}${p.custom?`<span class="del" data-del="${esc(p.id)}" role="button" aria-label="Delete ${esc(p.label)}">Delete</span>`:""}${p.can_share?`<span class="del shr" data-share="${esc(p.id)}" role="button" aria-label="Share ${esc(p.label)} with everyone">Share</span>`:""}${p.can_unshare?`<span class="del" data-unshare="${esc(p.id)}" role="button" aria-label="Stop sharing ${esc(p.label)}">Unshare</span>`:""}<small>${esc(p.blurb)}</small></button>`).join("");
+ document.querySelectorAll("#pre [data-share]").forEach(d=>d.onclick=async e=>{e.stopPropagation();const p=(S.presets||[]).find(x=>x.id===d.dataset.share);
+  const n=prompt("Name it for everyone (up to 24 characters). Your stake is not included.",p?p.label:"");if(n===null)return;
+  try{await post("/presets/share",{id:d.dataset.share,name:n});toast("Shared with everyone");built=false;tick()}catch(x){toast(x.message,true)}});
+ document.querySelectorAll("#pre [data-unshare]").forEach(d=>d.onclick=async e=>{e.stopPropagation();if(!confirm("Stop sharing this preset with everyone?"))return;
+  try{await post("/presets/unshare",{id:d.dataset.unshare});toast("No longer shared");built=false;tick()}catch(x){toast(x.message,true)}});
+ document.querySelectorAll("#pre .del[data-del]").forEach(d=>d.onclick=async e=>{e.stopPropagation();if(!confirm("Delete this saved preset?"))return;
   try{await post("/presets/delete",{id:d.dataset.del});toast("Preset deleted");built=false;tick()}catch(x){toast(x.message,true)}});
  $("svPre").onclick=async()=>{const n=$("svName").value.trim();if(!n){toast("Type a name for the preset first",true);return}
   try{await post("/presets/save",{name:n});$("svName").value="";toast("Saved \""+n+"\"");built=false;tick()}catch(x){toast(x.message,true)}};
