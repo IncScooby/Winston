@@ -144,10 +144,11 @@ def simulate(wins: List[dict], cfg: Dict[str, Any]) -> Dict[str, Any]:
     loss_streak, pause_until = 0, 0.0
     since_exit, last_exit_loss = 1e9, False
     rets: List[float] = []  # recent 1-second BTC returns (%), carried across back-to-back rounds
+    outcomes: List[str] = []  # results of the previous back-to-back rounds
     prev_ws = None
     for W in wins:
         if prev_ws is not None and W["ws"] - prev_ws != WINDOW:
-            rets = []  # a gap in the recording: don't mix unrelated stretches
+            rets, outcomes = [], []  # a gap in the recording: don't mix unrelated stretches
         prev_ws = W["ws"]
         ws, target, sec = W["ws"], W["target"], W["sec"]
         n_tr = n_loss = 0
@@ -195,7 +196,7 @@ def simulate(wins: List[dict], cfg: Dict[str, Any]) -> Dict[str, Any]:
             k = int(cfg["knife_window_sec"])
             drop = {s: ((sec[t - k][s.lower()] - r[s.lower()]) if t >= k else 0.0) for s in ("UP", "DOWN")}
             ctx = {"elapsed": t, "move": move, "signal": sig, "quote": q, "prices": prices[-150:], "target": target,
-                   "rets": rets,
+                   "rets": rets, "recent_outcomes": outcomes[-5:],
                    "side_held": (t - side_since["t"]) if side_since["side"] == sig["side"] and sig["side"] else 0.0,
                    "odds_drop": drop, "n_trades": n_tr, "n_losses": n_loss, "last_exit_loss": last_exit_loss,
                    "since_exit": since_exit, "side_blocked": blocked, "position": False, "paused": False,
@@ -211,6 +212,9 @@ def simulate(wins: List[dict], cfg: Dict[str, Any]) -> Dict[str, Any]:
             pos = {"side": side, "entry": price, "shares": cfg["stake_usd"] / price, "stake": cfg["stake_usd"],
                    "opened_at": now, "peak": price, "inval_since": None, "t_in": t, "p": p, "edge": edge}
             n_tr += 1
+        final_px = W.get("final", sec[-1]["btc"])
+        outcomes.append("UP" if final_px >= target else "DOWN")
+        del outcomes[:-10]
         if pos is not None:  # settle at the end of the window
             final = W.get("final", sec[-1]["btc"])
             won = (pos["side"] == "UP") == (final >= target)

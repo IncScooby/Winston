@@ -106,7 +106,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "take_profit": 0.06, "stop_loss": 0.12, "force_exit_sec": 150, "scalp_mode": True,
     "inval_buffer_pct": 0.015, "inval_hold_sec": 4.0, "min_hold_sec": 3.0,
     "trail_pct": 0.04, "hold_to_settle_price": 0.95,
-    "rev_exit_pct": 0.0, "rev_window_sec": 3, "max_vol_5m": 0.0,
+    "rev_exit_pct": 0.0, "rev_window_sec": 3, "max_vol_5m": 0.0, "follow_recent_rounds": 0,
     # v8: exit + re-entry options
     "max_tp_price": 0.97, "exit_confirm_sec": 0.0, "manual_hands_off": True,
     "allow_reentry_after_loss": False, "allow_flip": True,
@@ -134,10 +134,10 @@ RANGES = {  # kept wide so the dashboard sliders are never silently clamped
     "min_win_prob": (0.0, 0.99), "chop_lookback_sec": (5, 120), "max_chop_crosses": (0, 20),
     "loss_streak_pause": (1, 10), "streak_pause_windows": (0, 12),
     "max_tp_price": (0.5, 0.995), "exit_confirm_sec": (0.0, 10.0),
-    "rev_exit_pct": (0.0, 1.0), "rev_window_sec": (1, 30), "max_vol_5m": (0.0, 2.0),
+    "rev_exit_pct": (0.0, 1.0), "rev_window_sec": (1, 30), "max_vol_5m": (0.0, 2.0), "follow_recent_rounds": (0, 10),
 }
 INT_KEYS = {"entry_min_sec", "entry_max_sec", "force_exit_sec", "max_trades_per_window", "max_window_losses",
-            "max_chop_crosses", "loss_streak_pause", "streak_pause_windows", "rev_window_sec"}
+            "max_chop_crosses", "loss_streak_pause", "streak_pause_windows", "rev_window_sec", "follow_recent_rounds"}
 BOOL_KEYS = ("live_trading", "paused", "winston_veto", "scalp_mode", "manual_hands_off",
              "allow_reentry_after_loss", "allow_flip")
 
@@ -158,6 +158,9 @@ CONTROLS = [
      "Seconds into the round after which I stop opening new trades. Later entries have less time to work."),
     ("confirm_sec", "Confirmation & gates", "Must hold side for", "num", 0, 15, 0.5, "s1",
      "BTC must stay on the same side of the target this long (and the last 8 seconds must be sloping my way) before I enter. Filters flickers."),
+    ("follow_recent_rounds", "Signal & timing", "Follow the last N rounds", "num", 0, 5, 1, "int",
+     "Only trade in the direction the last N rounds went (their results plus Terry's final lean in each). "
+     "Winston never waits for Terry's live call. 0 = off."),
     ("max_vol_5m", "Confirmation & gates", "Skip when BTC is jumpy", "num", 0, 0.3, 0.005, "p3",
      "Skip entries while BTC's recent 1-second swings, scaled to 5 minutes, are bigger than this. Calm markets suit "
      "quick scalps; whipsaw markets stop them out. 0 = off."),
@@ -321,7 +324,7 @@ st: Dict[str, Any] = {
     "ticks": deque(maxlen=600), "history": [], "odds_hist": [],
     "window_start": None, "window_open": None, "open_source": "", "partial": False,
     "win_trades": {}, "win_losses": {}, "side_block": {}, "last_exit_loss": False, "basis": 0.0,
-    "loss_streak": 0, "pause_until": 0.0, "tick_buf": [], "rounds": [], "cfg_backups": [], "my_presets": [], "decisions": [], "entry_fails": {}, "round_terry": None, "round_mom": None,
+    "loss_streak": 0, "pause_until": 0.0, "tick_buf": [], "rounds": [], "cfg_backups": [], "my_presets": [], "decisions": [], "entry_fails": {}, "round_terry": None, "round_mom": None, "round_terry_lean": None,
     "mid_hist": deque(maxlen=400), "gates": [], "eval": {}, "side_since": {"side": None, "since": 0.0}, "last_exit_ts": 0.0, "entry_block_until": 0.0,
     "terry": None, "terry_status": "starting", "terry_key": None,
     "gamma": {}, "gamma_status": "starting", "clob": None, "clob_status": "starting",
@@ -765,6 +768,8 @@ def signal_snapshot(move: float, left: float) -> Dict[str, Any]:
     ter = terry_signal(left)  # always read, so Terry's track record builds up even in Momentum mode
     if ter.get("side") and st["round_terry"] is None:
         st["round_terry"] = ter["side"]  # Terry's first call this round, scored when the round ends
+    if ter.get("side") or ter.get("lean"):
+        st["round_terry_lean"] = ter.get("side") or ter.get("lean")  # his LATEST lean this round
     if src == "momentum":
         return mom
     if src == "terrycalls":
@@ -1501,13 +1506,14 @@ async def on_new_window(ws: int, elapsed: float, btc: float) -> None:
     if st["window_start"] is not None and st["window_open"] and not st["partial"] and end_px is not None:
         final = end_px + st["basis"]
         outcome = "UP" if final >= st["window_open"] else "DOWN"
-        st["rounds"].append({"ws": st["window_start"], "outcome": outcome, "terry": st["round_terry"], "mom": st["round_mom"]})
+        st["rounds"].append({"ws": st["window_start"], "outcome": outcome, "terry": st["round_terry"],
+                             "mom": st["round_mom"], "terry_lean": st["round_terry_lean"]})
         del st["rounds"][:-200]
         th, tt = strat.track_record(st["rounds"], "terry")
         mh, mt = strat.track_record(st["rounds"], "mom")
         add_log(f"Round ended {outcome}. Terry {th}/{tt} right lately, Winston's lean {mh}/{mt}.")
         save_state()
-    st["round_terry"], st["round_mom"] = None, None
+    st["round_terry"], st["round_mom"], st["round_terry_lean"] = None, None, None
     st["window_start"] = ws
     for d in (st["win_trades"], st["win_losses"], st["side_block"]):
         for k in [k for k in d if k < ws - 3 * WINDOW]:
@@ -1548,6 +1554,17 @@ async def manage_position(q: Dict[str, Any], elapsed: float, move: float) -> Non
                                      f"for {cfg['inval_hold_sec']:.0f}s, not on price noise.", "info")
 
 
+def recent_rounds(key: str, n: int = 5) -> list:
+    """The last n back-to-back rounds' values for key (stops at a gap, e.g. after a restart)."""
+    out, expect = [], (st["window_start"] or 0) - WINDOW
+    for r in reversed(st["rounds"]):
+        if r.get("ws") != expect or len(out) >= n:
+            break
+        out.append(r.get(key))
+        expect -= WINDOW
+    return list(reversed(out))
+
+
 def evaluate_entry(q: Dict[str, Any], elapsed: float, move: float):
     """Builds the context snapshot and runs strategy.evaluate_entry (the same function the backtester uses).
     Returns (side, p_win, edge, gates)."""
@@ -1563,6 +1580,7 @@ def evaluate_entry(q: Dict[str, Any], elapsed: float, move: float):
         "elapsed": elapsed, "move": move, "signal": sig, "quote": q, "prices": prices, "target": target,
         "rets": [(b[1] - a[1]) / a[1] * 100 for a, b in zip(st["history"][-121:-1], st["history"][-120:])
                  if a[1] and b[0] - a[0] == 1],
+        "recent_outcomes": recent_rounds("outcome"), "recent_terry": recent_rounds("terry_lean"),
         "side_held": (now - ss["since"]) if ss["side"] == sig.get("side") and sig.get("side") else 0.0,
         "odds_drop": {s: odds_drop(s, cfg["knife_window_sec"]) for s in ("UP", "DOWN")},
         "n_trades": st["win_trades"].get(ws, 0), "n_losses": st["win_losses"].get(ws, 0),

@@ -114,6 +114,18 @@ def sigma_rem_pct(prices: List[float], left: float, lookback: int, est_vol_pct: 
     return s1 * math.sqrt(max(left, 3.0))
 
 
+def recent_lean(outcomes: Optional[List[str]], terry: Optional[List[Optional[str]]], n: int) -> Optional[str]:
+    """Which way the last n rounds leaned: their results, plus Terry's final lean in each round when it was recorded
+    (one vote each). None when it's a tie or there isn't enough history."""
+    outs = [o for o in (outcomes or [])[-n:] if o in ("UP", "DOWN")]
+    if len(outs) < n:
+        return None
+    votes = outs + [t for t in (terry or [])[-n:] if t in ("UP", "DOWN")]
+    up = sum(1 for v in votes if v == "UP")
+    dn = len(votes) - up
+    return "UP" if up > dn else "DOWN" if dn > up else None
+
+
 def vol_5m(rets: Optional[List[float]]) -> Optional[float]:
     """How jumpy BTC has been: realized 1-second volatility over the recent returns, scaled to 5 minutes (in %).
     None when there are fewer than 30 returns to judge from."""
@@ -196,6 +208,13 @@ def evaluate_entry(cfg: Dict[str, Any], c: Dict[str, Any]):
          lower("min_confidence", float(int(conf)), f"Lower min confidence to {int(conf)}%") if side and conf is not None else None)
     if side is None or conf is None:
         return None, None, None, G, {}
+
+    n_rec = int(cfg.get("follow_recent_rounds", 0) or 0)
+    if n_rec > 0:  # v11: only trade the way the last few rounds have been going (Terry's leans included, when known)
+        lean = recent_lean(c.get("recent_outcomes"), c.get("recent_terry"), n_rec)
+        want = lean if not cfg.get("recent_fade") else ({"UP": "DOWN", "DOWN": "UP"}.get(lean) if lean else None)
+        gate("recent", f"Recent rounds lean {lean or 'mixed'} (last {n_rec})" + (" - fading it" if cfg.get("recent_fade") else ""),
+             want is None or side == want, "", lower("follow_recent_rounds", 0, "Stop following the recent rounds"))
 
     k = side.lower()
     edge_move = move if side == "UP" else -move

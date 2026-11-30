@@ -150,6 +150,42 @@ def load_windows(paths: List[Path], max_windows: int = MAX_WINDOWS) -> List[Dict
     return wins
 
 
+def streak_study(wins: List[Dict[str, Any]], rounds: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Do past rounds predict the next one? Hit rates of simple 'next round goes the same way' guesses
+    (50% = no better than a coin flip)."""
+    outs, prev = [], None
+    seqs: List[List[str]] = []
+    for W in wins:
+        if prev is not None and W["ws"] - prev != WINDOW:
+            seqs.append(outs)
+            outs = []
+        prev = W["ws"]
+        outs.append("UP" if W["sec"][-1]["btc"] >= W["target"] else "DOWN")
+    seqs.append(outs)
+
+    def rate(n: int, fade: bool = False):
+        hit = tot = 0
+        for sq in seqs:
+            for i in range(n, len(sq)):
+                lean = S.recent_lean(sq[i - n:i], None, n)
+                if lean is None:
+                    continue
+                guess = lean if not fade else ("DOWN" if lean == "UP" else "UP")
+                tot += 1
+                hit += guess == sq[i]
+        return {"right": round(hit / tot * 100, 1) if tot else None, "rounds": tot}
+    res = {"same as last round": rate(1), "same as last 3 (majority)": rate(3), "same as last 5 (majority)": rate(5),
+           "up share": round(sum(o == "UP" for sq in seqs for o in sq) / max(1, sum(len(sq) for sq in seqs)) * 100, 1)}
+    # Terry's final lean in round t vs the result of round t+1 (only rounds where it was recorded, back to back)
+    hit = tot = 0
+    for a, b in zip(rounds, rounds[1:]):
+        if b.get("ws", 0) - a.get("ws", 0) == WINDOW and a.get("terry_lean") in ("UP", "DOWN") and b.get("outcome"):
+            tot += 1
+            hit += a["terry_lean"] == b["outcome"]
+    res["Terry's last lean -> next round"] = {"right": round(hit / tot * 100, 1) if tot else None, "rounds": tot}
+    return res
+
+
 def vol_profile(wins: List[Dict[str, Any]]) -> Dict[str, Any]:
     """How jumpy BTC was per round (same measure as the 'Skip when BTC is jumpy' setting), overall vs the last 3h."""
     per = []
@@ -251,6 +287,10 @@ VARIANTS = [  # (label, change) applied one at a time to the CURRENT settings
     ("quick exit 0.04% in 3s", {"rev_exit_pct": 0.04, "rev_window_sec": 3}),
     ("quick exit 0.05% in 5s", {"rev_exit_pct": 0.05, "rev_window_sec": 5}),
     ("quick exit 0.03% + stop 8", {"rev_exit_pct": 0.03, "rev_window_sec": 3, "stop_loss": 0.08}),
+    ("follow last 1 round", {"follow_recent_rounds": 1}), ("follow last 2 rounds", {"follow_recent_rounds": 2}),
+    ("follow last 3 rounds", {"follow_recent_rounds": 3}), ("follow last 5 rounds", {"follow_recent_rounds": 5}),
+    ("fade last 1 round", {"follow_recent_rounds": 1, "recent_fade": True}),
+    ("fade last 3 rounds", {"follow_recent_rounds": 3, "recent_fade": True}),
     ("skip jumpy BTC > 0.06%", {"max_vol_5m": 0.06}), ("skip jumpy BTC > 0.08%", {"max_vol_5m": 0.08}),
     ("skip jumpy BTC > 0.10%", {"max_vol_5m": 0.10}), ("skip jumpy BTC > 0.13%", {"max_vol_5m": 0.13}),
 ]
@@ -346,6 +386,9 @@ def main() -> None:
     if len(wins) >= 30:
         report["lag"] = lag_study(wins)
         say(f"odds reaction: corr by lag {report['lag']['corr_by_lag_sec']} -> peak {report['lag']['peak_lag_sec']}s")
+        report["streaks"] = ss = streak_study(wins, list(state.get("rounds", [])))
+        say("does the last round predict the next? " + " | ".join(
+            f"{k}: {v['right']}% of {v['rounds']}" if isinstance(v, dict) else f"{k}: {v}%" for k, v in ss.items()))
         report["volatility"] = vp = vol_profile(wins)
         say(f"BTC jumpiness (5-min swing %): usual median {vp['median_all']} / 80th pct {vp['p80_all']} | "
             f"last 3h median {vp['median_last_3h']} / 80th pct {vp['p80_last_3h']}")
