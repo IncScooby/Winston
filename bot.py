@@ -913,6 +913,16 @@ def learn_long_side(slug: str, ws: int) -> Optional[str]:
         return env
     if st["us_long_is"]:
         return st["us_long_is"]
+    try:  # the market's own rules say it: "This market will settle to Up if ..." (holding LONG pays on that outcome)
+        md = to_plain(get_client().markets.retrieve_by_slug(slug))
+        md = md.get("market", md) if isinstance(md, dict) else {}
+        m = re.search(r"will settle to (up|down) if", str(md.get("description", "")), re.I)
+        if m:
+            st["us_long_is"] = m.group(1).upper()
+            add_log(f"Polymarket US: the market's rules say LONG = {st['us_long_is']}.")
+            return st["us_long_is"]
+    except Exception:  # noqa: BLE001
+        pass
     q = st["last_quote"] or {}
     if st["window_start"] != ws or q.get("source") in (None, "estimated") or q.get("up") is None:
         return None
