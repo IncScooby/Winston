@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""
+lab.py -- Winston's built-in research lab.
+
+bot.py starts this in its OWN low-priority process (so it can never slow the trading engine), a couple of minutes
+after boot and then twice a day. It reads what Winston has recorded in DATA_DIR and writes DATA_DIR/lab_report.json,
+which the dashboard shows (Log tab, "Lab report") and GET /lab returns. A short summary is printed with a "LAB" prefix
+so it also lands in the Railway logs.
+
+What it answers
+  1. Where the money is made and lost in the REAL paper/live trade history: by exit reason, entry price, entry
+     second, side, time of day.
+  2. How the market's odds react to BTC: at how many seconds of lag Polymarket's Up price follows a BTC move.
+     A lag of 0 means the market is efficient at 1-second resolution and the edge must come from somewhere else.
+  3. Replays of the recorded market (ticks.jsonl) through the SAME strategy.py code with the current settings, every
+     preset, and one-change-at-a-time variants, each split into two halves (older / newer) so a lucky half shows up.
+
+Honest limits (also written into the report): replays fill at the recorded bid/ask with no queue or latency,
+the smart/Terry signal is replayed as momentum (Terry's history isn't recorded per second), and a few days of data is
+a small sample. Treat a variant as better only if it wins in BOTH halves.
+
+Usage: python lab.py DATA_DIR
+"""
+from __future__ import annotations
+
+import json
+import math
+import sys
+import time
+from collections import Counter, defaultdict
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
+
+import backtest as B
+import strategy as S
+
+WINDOW = S.WINDOW
+TZ = ZoneInfo("America/Los_Angeles")
+MAX_WINDOWS = 2500  # most recent rounds replayed (about 8-9 days)
+
+
+def say(msg: str) -> None:
+    print("LAB " + msg, flush=True)
+
+
+# ------------------------------------------------------------------ trades ----
+def _bucket(v: float, edges: List[float], fmt) -> str:
+    for lo, hi in zip(edges, edges[1:]):
+        if lo <= v < hi:
+            return fmt(lo, hi)
+    return fmt(edges[-2], edges[-1])
+
+
+def _order(label: str):
+    """Sort bucket labels by their first number ('45-90s' before '150-220s'), text labels after."""
+    num = ""
+    for ch in str(label):
+        if ch.isdigit() or (ch == "." and num):
+            num += ch
+        elif num:
+            break
+    return (0, float(num)) if num else (1, str(label))
+
+
+def _agg(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    n = len(rows)
+    if not n:
+        return {"n": 0}
+    w = [t for t in rows if t["pnl"] > 0]
+    l = [t for t in rows if t["pnl"] <= 0]
+    stake = sum(t.get("stake") or 0 for t in rows) or 1.0
+    pnl = sum(t["pnl"] for t in rows)
+    return {"n": n, "win_rate": round(len(w) / n * 100, 1), "pnl": round(pnl, 2), "roi_pct": round(pnl / stake * 100, 2),
+            "avg_win": round(sum(t["pnl"] for t in w) / max(1, len(w)), 2),
+            "avg_loss": round(sum(t["pnl"] for t in l) / max(1, len(l)), 2),
+            "avg_entry": round(sum(t["entry"] for t in rows) / n, 3)}
+
+
+def trade_report(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for mode in ("paper", "live"):
+        T = [t for t in trades if t.get("mode") == mode and t.get("entry") and "pnl" in t]
+        if not T:
+            continue
+        for t in T:
+            t["_sec"] = max(0.0, (t.get("opened_at") or 0) - (t.get("window_start") or 0))
+        groups = {
+            "exit reason": lambda t: str(t.get("reason", "?")).split(" (")[0],
+            "entry price": lambda t: _bucket(t["entry"], [0, .5, .6, .7, .8, .9, 1.01],
+                                             lambda a, b: f"{int(a * 100)}-{min(100, int(b * 100))}%"),
+            "entry second": lambda t: _bucket(t["_sec"], [0, 15, 45, 90, 150, 220, 301], lambda a, b: f"{a}-{b}s"),
+            "side": lambda t: t.get("side", "?"),
+            "time of day (PT)": lambda t: _bucket(datetime.fromtimestamp(t["closed_at"], TZ).hour, [0, 6, 12, 18, 24],
+                                                  lambda a, b: f"{a:02d}-{b:02d}h"),
+            "signal": lambda t: t.get("signal_source", "?"),
+        }
+        m: Dict[str, Any] = {"all": _agg(T), "last 50": _agg(T[-50:])}
+        for name, fn in groups.items():
+            g = defaultdict(list)
+            for t in T:
+                g[fn(t)].append(t)
+            m[name] = {k: _agg(v) for k, v in sorted(g.items(), key=lambda kv: _order(kv[0]))}
+        losers = sorted((t for t in T if t["pnl"] <= 0), key=lambda t: t["pnl"])[:8]
+        m["worst"] = [{"pnl": round(t["pnl"], 2), "entry": round(t["entry"], 3), "exit": round(t.get("exit") or 0, 3), "reason": t.get("reason"),
+                       "sec": round(t["_sec"]), "held": t.get("held_sec"), "side": t.get("side")} for t in losers]
+        out[mode] = m
+    return out
+
+
+# ------------------------------------------------------------------- ticks ----
+def load_windows(paths: List[Path], max_windows: int = MAX_WINDOWS) -> List[Dict[str, Any]]:
+    """Memory-friendly version of backtest.load_ticks: keeps only the fields the simulator reads."""
+    by: Dict[int, Dict[int, dict]] = defaultdict(dict)
+    targets: Dict[int, float] = {}
+    for p in paths:
+        if not p.exists():
+            continue
+        with p.open() as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("partial") or r.get("src") in (None, "estimated") or r.get("up") is None or not r.get("target"):
+                    continue
+                ws, i = r.get("ws"), int(r["ts"] - (r.get("ws") or 0))
+                if ws is None or not 0 <= i < WINDOW:
+                    continue
+                targets.setdefault(ws, r["target"])
+                by[ws][i] = {"btc": r["btc"] + (r.get("basis") or 0), "up": r["up"], "down": r["down"],
+                             "ub": r.get("ub"), "ua": r.get("ua"), "db": r.get("db"), "da": r.get("da")}
+    wins = []
+    for ws in sorted(by)[-max_windows:]:
+        rows = by[ws]
+        if len(rows) < 240 or min(rows) > 10:
+            continue
+        sec, last = [], None
+        for i in range(WINDOW):
+            last = rows.get(i, last)
+            sec.append(last)
+        if sec[0] is None:
+            continue
+        wins.append({"ws": ws, "target": targets[ws], "sec": sec})
+    return wins
+
+
+def lag_study(wins: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Correlation between a 1-second BTC move and the Up price change L seconds later (L = 0..6).
+    The L with the highest correlation is how long the market takes to react."""
+    xs: Dict[int, List[float]] = {L: [] for L in range(7)}
+    ys: Dict[int, List[float]] = {L: [] for L in range(7)}
+    for W in wins:
+        sec = W["sec"]
+        for t in range(1, WINDOW - 7):
+            a, b = sec[t - 1], sec[t]
+            if not a or not b or not a["btc"]:
+                continue
+            d_btc = (b["btc"] - a["btc"]) / a["btc"] * 100
+            if d_btc == 0:
+                continue
+            for L in range(7):
+                c, d = sec[t + L - 1], sec[t + L]
+                if c and d:
+                    xs[L].append(d_btc)
+                    ys[L].append(d["up"] - c["up"])
+
+    def corr(x, y):
+        n = len(x)
+        if n < 50:
+            return None
+        mx, my = sum(x) / n, sum(y) / n
+        sxy = sum((a - mx) * (b - my) for a, b in zip(x, y))
+        sx = math.sqrt(sum((a - mx) ** 2 for a in x))
+        sy = math.sqrt(sum((b - my) ** 2 for b in y))
+        return round(sxy / (sx * sy), 3) if sx and sy else None
+
+    cs = {L: corr(xs[L], ys[L]) for L in range(7)}
+    valid = {L: c for L, c in cs.items() if c is not None}
+    peak = max(valid, key=valid.get) if valid else None
+    return {"corr_by_lag_sec": cs, "peak_lag_sec": peak, "samples": len(xs[0]),
+            "meaning": ("Highest correlation at lag 0 = the odds move in the same second as BTC (little lag to exploit). "
+                        "A peak at 1-3s = the odds trail BTC, which is the edge a fast scalper lives on.")}
+
+
+# --------------------------------------------------------------- backtests ----
+def sim_cfg(base: Dict[str, Any]) -> Dict[str, Any]:
+    c = {**B.V7, **{k: v for k, v in base.items() if k in B.V7 or k in S.V8_FALLBACK}}
+    c["signal_source"] = "momentum"  # replay can only rebuild the momentum signal
+    c["live_trading"] = False
+    c["paused"] = False
+    return c
+
+
+def run(wins: List[Dict[str, Any]], cfg: Dict[str, Any]) -> Dict[str, Any]:
+    half = len(wins) // 2
+    out = {}
+    for name, part in (("all", wins), ("older half", wins[:half]), ("newer half", wins[half:])):
+        r = B.simulate(part, cfg)
+        s = B.summarize(r)
+        out[name] = {"n": s["n"], "win_rate": round(s["wr"] * 100, 1), "roi_pct": round(s["roi"] * 100, 2),
+                     "pnl": round(s["pnl"], 2), "max_dd": round(s["dd"], 2), "avg_win": round(s["avg_w"], 2),
+                     "avg_loss": round(s["avg_l"], 2), "breakeven_wr": round(s["be"] * 100, 1),
+                     "trades_per_round": round(s["per_win"], 2)}
+        if name == "all":
+            out["exits"] = dict(Counter(t["reason"] for t in r["trades"]).most_common(6))
+            ev = max(1, r["evals"])
+            out["blocked_by"] = {k: round(v / ev * 100) for k, v in r["rejects"].most_common(5)}
+    return out
+
+
+VARIANTS = [  # (label, change) applied one at a time to the CURRENT settings
+    ("stop 4 pts", {"stop_loss": 0.04}), ("stop 8 pts", {"stop_loss": 0.08}), ("stop 12 pts", {"stop_loss": 0.12}),
+    ("take profit 4 pts", {"take_profit": 0.04}), ("take profit 8 pts", {"take_profit": 0.08}),
+    ("take profit 10 pts", {"take_profit": 0.10}),
+    ("max price 70%", {"max_entry_price": 0.70}), ("max price 78%", {"max_entry_price": 0.78}),
+    ("min price 45%", {"min_entry_price": 0.45}),
+    ("gap exit after 0.5s", {"inval_hold_sec": 0.5}), ("gap exit after 3s", {"inval_hold_sec": 3.0}),
+    ("gap exit buffer 0", {"inval_buffer_pct": 0.0}), ("gap exit buffer 0.03%", {"inval_buffer_pct": 0.03}),
+    ("enter only first 120s", {"entry_max_sec": 120}), ("enter only first 200s", {"entry_max_sec": 200}),
+    ("win chance 70%+", {"min_win_prob": 0.70}), ("edge 5 pts+", {"min_edge": 0.05}),
+    ("confirm 1s", {"confirm_sec": 1.0}), ("confirm 4s", {"confirm_sec": 4.0}),
+    ("2 trades per round", {"max_trades_per_window": 2}), ("min BTC move 0.01%", {"min_btc_move": 0.01}),
+]
+
+
+def backtest_suite(wins, cfg_now: Dict[str, Any], presets: List[Dict[str, Any]]) -> Dict[str, Any]:
+    base = sim_cfg(cfg_now)
+    res: Dict[str, Any] = {"current settings": run(wins, base)}
+    for p in presets:
+        res[f"preset: {p.get('label', p.get('id'))}"] = run(wins, sim_cfg({**cfg_now, **(p.get("values") or {})}))
+    ref = res["current settings"]
+    variants = {}
+    for label, change in VARIANTS:
+        r = run(wins, {**base, **change})
+        better_both = all(r[h]["pnl"] > ref[h]["pnl"] for h in ("older half", "newer half")) and r["all"]["n"] >= 20
+        r["beats_current_in_both_halves"] = better_both
+        r["change"] = change
+        variants[label] = r
+    res["variants"] = variants
+    return res
+
+
+# -------------------------------------------------------------------- main ----
+def main() -> None:
+    d = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
+    t0 = time.time()
+    state = {}
+    try:
+        state = json.loads((d / "desk_state.json").read_text())
+    except Exception as e:  # noqa: BLE001
+        say(f"no saved state ({e})")
+    inp = {}
+    try:
+        inp = json.loads((d / "lab_input.json").read_text())
+    except Exception:  # noqa: BLE001
+        pass
+    cfg_now = inp.get("config") or state.get("config") or {}
+    limits = " ".join(__doc__.split("Honest limits")[1].split("Usage")[0].split()).split("): ", 1)[-1]
+    report: Dict[str, Any] = {"generated": int(time.time()), "limits": "Limits: " + limits}
+
+    report["trades"] = trade_report(list(state.get("trades", [])))
+    p = report["trades"].get("paper", {})
+    if p:
+        a = p["all"]
+        say(f"paper trades {a['n']}: win {a['win_rate']}%, P&L ${a['pnl']:+.2f}, ROI {a['roi_pct']:+.2f}%, "
+            f"avg win ${a['avg_win']:+.2f}, avg loss ${a['avg_loss']:+.2f}")
+        for g in ("exit reason", "entry price", "entry second"):
+            say(f"  by {g}: " + " | ".join(f"{k} n{v['n']} {v['win_rate']}% ${v['pnl']:+.0f}" for k, v in p[g].items()))
+        say("  worst: " + " | ".join(f"${w['pnl']:+.1f} {w['reason']} in@{w['entry']} out@{w['exit']} s{w['sec']} held{w['held']}"
+                                     for w in p["worst"][:5]))
+
+    wins = load_windows([d / "ticks.jsonl.1", d / "ticks.jsonl"])
+    report["data"] = {"rounds": len(wins),
+                      "from": wins[0]["ws"] if wins else None, "to": wins[-1]["ws"] if wins else None}
+    say(f"recorded rounds usable for replay: {len(wins)}")
+    if len(wins) >= 30:
+        report["lag"] = lag_study(wins)
+        say(f"odds reaction: corr by lag {report['lag']['corr_by_lag_sec']} -> peak {report['lag']['peak_lag_sec']}s")
+        presets = [x for x in inp.get("presets", []) if isinstance(x, dict)]
+        report["backtest"] = bt = backtest_suite(wins, cfg_now, presets)
+        for name, r in bt.items():
+            if name == "variants":
+                continue
+            a = r["all"]
+            say(f"replay {name}: n{a['n']} win {a['win_rate']}% (needs {a['breakeven_wr']}%) ROI {a['roi_pct']:+.2f}% "
+                f"P&L ${a['pnl']:+.0f} dd ${a['max_dd']:.0f} | halves ${r['older half']['pnl']:+.0f}/${r['newer half']['pnl']:+.0f} "
+                f"| exits {r['exits']}")
+        for label, r in bt["variants"].items():
+            a = r["all"]
+            say(f"  variant {label}: n{a['n']} win {a['win_rate']}% ROI {a['roi_pct']:+.2f}% P&L ${a['pnl']:+.0f} "
+                f"halves ${r['older half']['pnl']:+.0f}/${r['newer half']['pnl']:+.0f}"
+                + ("  <-- better in both halves" if r["beats_current_in_both_halves"] else ""))
+    else:
+        say("not enough recorded rounds yet for replays (need 30)")
+    report["runtime_sec"] = round(time.time() - t0, 1)
+    tmp = d / "lab_report.tmp"
+    tmp.write_text(json.dumps(report, default=str))
+    tmp.replace(d / "lab_report.json")
+    say(f"done in {report['runtime_sec']}s")
+
+
+if __name__ == "__main__":
+    main()

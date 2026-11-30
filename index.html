@@ -208,6 +208,10 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 .why .gb small{display:block;color:var(--mu);margin-top:2px}.why .gb .btn{flex:none;padding:6px 10px;font-size:12px;border-color:var(--am);color:var(--am)}
 .why .mu{display:block;margin-top:6px}
 [data-theme=vice] .why{background:rgba(24,8,44,.97);border-color:var(--hot);box-shadow:0 0 26px #ff3d9a44}
+.m>*{min-width:0}.lab{max-width:100%;margin:0 0 10px;padding:10px 12px;border:1px solid var(--ln2);border-radius:10px;background:var(--pn2)}
+.lab h4{margin:12px 0 4px;font-size:13px}.lab .lt{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.lab table{border-collapse:collapse;font:12px var(--mono);white-space:nowrap}.lab td,.lab th{padding:3px 8px;text-align:right;border-bottom:1px solid var(--ln2)}
+.lab td:first-child,.lab th:first-child{text-align:left}.lab tr.hi td{background:rgba(80,220,160,.12)}.lab .row{gap:8px;flex-wrap:wrap;align-items:center}
 </style></head><body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
@@ -278,7 +282,7 @@ body{overscroll-behavior-y:none;padding-bottom:env(safe-area-inset-bottom)}
 <div class="pane" id="p_trd"><div class="tw"><table><thead><tr><th>Closed</th><th>Mode</th><th>Side</th><th>In → out</th><th>Why</th><th style="text-align:right">Profit</th></tr></thead><tbody id="ledger"></tbody></table></div><div class="mu" id="noT" style="padding:10px 2px">No trades yet.</div></div>
 <div class="pane" id="p_str"><div class="tiles" id="tiles"></div><h3>Past leans <span class="mu" style="font-weight:500">(recorded while this page is open)</span></h3><div id="leans"></div></div>
 <div class="pane" id="p_brn"><div class="two"><div class="brain"><h4><svg class="ic"><use href="#i-radio"/></svg>Terry</h4><div id="terryTxt">…</div></div><div class="brain"><h4><svg class="ic"><use href="#i-cpu"/></svg>Winston</h4><div id="think">…</div></div></div><div class="feed" id="feed"></div></div>
-<div class="pane" id="p_log"><pre id="liveOut" class="hint" hidden style="white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto;margin:0 0 8px;padding:10px;border:1px solid var(--ln2);border-radius:10px;background:var(--pn2);font:12px var(--mono)"></pre><div class="row" style="margin-bottom:8px"><button class="btn" id="dlData">Download data (zip)</button><button class="btn" id="liveChk">Check live setup</button><span class="hint">Recorded market rows, trade events and saved state, for backtesting.</span></div><div class="hint" id="oddsDiag" style="margin-bottom:8px"></div><pre id="log"></pre></div>
+<div class="pane" id="p_log"><pre id="liveOut" class="hint" hidden style="white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto;margin:0 0 8px;padding:10px;border:1px solid var(--ln2);border-radius:10px;background:var(--pn2);font:12px var(--mono)"></pre><div class="row" style="margin-bottom:8px"><button class="btn" id="dlData">Download data (zip)</button><button class="btn" id="liveChk">Check live setup</button><button class="btn" id="labBtn">Lab report</button><span class="hint">Recorded market rows, trade events and saved state, for backtesting.</span></div><div id="labOut" class="lab" hidden></div><div class="hint" id="oddsDiag" style="margin-bottom:8px"></div><pre id="log"></pre></div>
 </div></div></div>
 
 <div class="modal" id="liveModal"><div class="sheet red"><h2>Go live with real money?</h2>
@@ -301,7 +305,7 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}},lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 let API=(lsGet("deskApi")||window.location.origin).replace(/\/+$/,""),TOKEN=lsGet("deskToken")||"";
-let CV=0,S=null,offset=0,busy=false,built=false,activeSl=null,lastClosed=null,lastBtc=0;
+let SC=null,CV=0,S=null,offset=0,busy=false,built=false,activeSl=null,lastClosed=null,lastBtc=0;
 const usd=x=>(x<0?"-":"+")+"$"+Math.abs(x).toFixed(2),plain=x=>"$"+Number(x).toFixed(2),money=x=>"$"+Number(x).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
 const pct=p=>p==null?"–":Math.round(p*100)+"%",cls=x=>x>=0?"up":"dn";
 const clock=t=>new Date(t*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"});
@@ -502,6 +506,23 @@ function gates(s){const c=s.config,sg=s.signal||{},el=300-s.seconds_left,mv=Math
 $("veto").onclick=async()=>{try{await post("/config",{winston_veto:!S.config.winston_veto});tick()}catch(e){toast(e.message,true)}};
 $("scalpBtn").onclick=async()=>{try{await post("/config",{scalp_mode:!S.config.scalp_mode});tick()}catch(e){toast(e.message,true)}};
 $("liveChk").onclick=async()=>{const o=$("liveOut");o.hidden=false;o.textContent="Checking (no order is placed)...";try{const r=await fetch(API+"/live-check",{headers:{"X-Admin-Token":TOKEN}});o.textContent=r.ok?JSON.stringify(await r.json(),null,1):"Check failed ("+r.status+")"}catch(e){o.textContent="Check failed: "+e.message}};
+function labTable(title,rows,cols){if(!rows||!Object.keys(rows).length)return"";
+ return `<h4>${esc(title)}</h4><div class="lt"><table><tr><th></th>${cols.map(c=>`<th>${c[0]}</th>`).join("")}</tr>${Object.entries(rows).map(([k,v])=>`<tr${v._hi?' class="hi"':""}><td>${esc(k)}</td>${cols.map(c=>`<td class="${c[2]?cls(c[1](v)):""}">${c[3]?c[3](c[1](v)):c[1](v)}</td>`).join("")}</tr>`).join("")}</table></div>`}
+const LC=[["Trades",v=>v.n],["Win",v=>v.win_rate+"%"],["P&L",v=>v.pnl,1,usd],["ROI",v=>v.roi_pct,1,x=>(x>=0?"+":"")+x+"%"],["Avg win",v=>v.avg_win,0,usd],["Avg loss",v=>v.avg_loss,0,usd]];
+const RCOL=[["Trades",v=>v.all.n],["Win",v=>v.all.win_rate+"% / "+v.all.breakeven_wr+"%"],["P&L",v=>v.all.pnl,1,usd],["Older half",v=>v["older half"].pnl,1,usd],["Newer half",v=>v["newer half"].pnl,1,usd],["Worst dip",v=>"-$"+v.all.max_dd.toFixed(0)]];
+async function showLab(){const o=$("labOut");o.hidden=false;o.innerHTML='<p class="hint">Loading the lab report...</p>';
+ try{const r=await api("/lab"),R=r.report;let h=`<div class="row"><b>Lab report</b><span class="hint">${esc(r.running?"Running now, this takes a few minutes":"Status: "+r.status)}</span><button class="btn" id="labRun">Run again</button></div>`;
+  if(!R){o.innerHTML=h+'<p class="hint">No report yet. The lab runs by itself about 2 minutes after each update and then twice a day.</p>'}
+  else{const p=(R.trades||{}).paper;h+=`<p class="hint">Made ${new Date(R.generated*1000).toLocaleString()}. Replays use ${R.data.rounds} recorded rounds.</p>`;
+   if(p){h+=labTable("Your paper trades",{"All trades":p.all,"Last 50":p["last 50"]},LC)+labTable("By how the trade ended",p["exit reason"],LC)+labTable("By entry price",p["entry price"],LC)+labTable("By second of the round you entered",p["entry second"],LC)}
+   if(R.lag){const L=R.lag;h+=`<h4>How fast the odds follow BTC</h4><p class="hint">Strongest reaction ${L.peak_lag_sec}s after a BTC move (${L.samples.toLocaleString()} samples). ${esc(L.meaning)}</p>`}
+   if(R.backtest){const bt=R.backtest,main={};for(const k in bt)if(k!=="variants")main[k]=bt[k];
+    const vs={};for(const k in bt.variants){vs[k]={...bt.variants[k],_hi:bt.variants[k].beats_current_in_both_halves}}
+    h+=labTable("Replay of the recorded market (win shows actual / needed to break even)",main,RCOL)+labTable("One change at a time to your current settings (highlighted = better in both halves)",vs,RCOL)}
+   h+=`<p class="hint">${esc(R.limits||"")}</p>`;o.innerHTML=h}
+  $("labRun").onclick=async()=>{try{await post("/lab/run");toast("Lab started. Check back in a few minutes.")}catch(e){toast(e.message,true)}}}
+ catch(e){o.innerHTML='<p class="hint">Could not load the lab report: '+esc(e.message)+'</p>'}}
+$("labBtn").onclick=showLab;
 $("dlData").onclick=async()=>{try{const r=await fetch(API+"/export",{headers:{"X-Admin-Token":TOKEN}});if(!r.ok)throw new Error("Export failed ("+r.status+")");const u=URL.createObjectURL(await r.blob()),a=document.createElement("a");a.href=u;a.download="winston-data.zip";a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);toast("Downloaded winston-data.zip")}catch(e){toast(e.message,true)}};
 $("pause").onclick=async()=>{try{await post("/config",{paused:!S.config.paused});tick()}catch(e){toast(e.message,true)}};
 document.querySelectorAll("#seg button").forEach(b=>b.onclick=async()=>{try{await post("/config",{signal_source:b.dataset.src});tick()}catch(e){toast(e.message,true)}});
@@ -539,7 +560,7 @@ function openSet(){$("apiIn").value=API;$("tokIn").value=TOKEN;$("setModal").cla
   const v=t==="vice";Object.assign(CL,v?{up:"#2ef2d0",dn:"#ff3d9a",am:"#ffb86b",sk:"#8ab0ff",mu:"#bb9fe0",tx:"#fff1fb",bg:"#12061f"}:{up:"#3ddc97",dn:"#ff6b6b",am:"#f2b84b",sk:"#6aa8ff",mu:"#8b97ab",tx:"#e8e6df",bg:"#0b1018"})};
  apply(lsGet("winstonTheme")===null||lsGet("winstonTheme")===undefined?"vice":lsGet("winstonTheme"));$("themeBtn").onclick=()=>{const n=document.documentElement.dataset.theme==="vice"?"":"vice";lsSet("winstonTheme",n||"plain");apply(n)}})();
 $("gear").onclick=openSet;$("setCancel").onclick=()=>$("setModal").classList.remove("show");
-$("setSave").onclick=()=>{API=($("apiIn").value.trim()||window.location.origin).replace(/\/+$/,"");TOKEN=$("tokIn").value.trim();lsSet("deskApi",API);lsSet("deskToken",TOKEN);$("setModal").classList.remove("show");built=false;tick()};
+$("setSave").onclick=()=>{API=($("apiIn").value.trim()||window.location.origin).replace(/\/+$/,"");TOKEN=$("tokIn").value.trim();lsSet("deskApi",API);lsSet("deskToken",TOKEN);$("setModal").classList.remove("show");SC=null;built=false;tick()};
 
 /* ===== lean tracking ===== */
 let LN=[];try{LN=JSON.parse(lsGet("leans")||"[]")}catch(e){}
@@ -615,7 +636,9 @@ setInterval(()=>{const e=(Date.now()/1000+offset)%300,l=300-e,c=S&&S.config;
  if(lb.textContent!==tx)lb.textContent=tx;lb.className="cdl "+k},100);
 async function tick(){
  if(busy)return;busy=true;
- try{S=await api("/state");offset=S.server_time-Date.now()/1000;render(S)}
+ try{const d=await api("/state?rev="+(SC?SC.rev:""));
+  if(d.schema){SC={rev:d.static_rev,schema:d.schema,presets:d.presets,preset_keys:d.preset_keys};built=false}
+  S=SC?Object.assign(d,{schema:SC.schema,presets:SC.presets,preset_keys:SC.preset_keys}):d;offset=S.server_time-Date.now()/1000;render(S)}
  catch(e){console.error("Winston:",e);$("conn").className="pill bad";$("conn").textContent="● OFFLINE"}
  finally{busy=false}}
 if(!TOKEN)openSet();requestAnimationFrame(draw);tick();setInterval(tick,1000);

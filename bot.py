@@ -25,7 +25,10 @@ Environment variables
 """
 
 import asyncio
+import hashlib
 import hmac
+import shutil
+import sys
 import io
 import zipfile
 import json
@@ -45,6 +48,7 @@ import requests
 import websockets
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, create_model
 
@@ -323,6 +327,7 @@ st: Dict[str, Any] = {
     "slug_ok": set(), "account": {"status": "not linked"},
     "src_count": Counter(), "ws_reason": "starting", "ws_rej": Counter(), "diag_last": {},
     "lock": None, "evt": None, "acct_evt": None,
+    "lab_status": "not run yet", "lab_running": False, "us_scan": None,
 }
 
 
@@ -666,6 +671,11 @@ def ws_quote(slug: str, now: float, diag: bool = True) -> Optional[Dict[str, Any
     ub, ua, db, da = u.get("bid"), u.get("ask"), d.get("bid"), d.get("ask")
     problem = strat.book_problem(ub, ua, db, da, PAIR_TOL)
     if problem:
+        if max(ub or 0, db or 0) >= 0.97:  # round is all but decided; the REST midpoint covers it
+            if diag:
+                st["ws_reason"] = "near_settled"
+                st["ws_rej"]["near_settled"] += 1
+            return None
         return no("invalid_book", problem)  # bad data: never traded on, REST fallback is used instead
     if diag:
         st["ws_reason"] = "ok"
@@ -732,11 +742,11 @@ def terry_signal(left: float) -> Dict[str, Any]:
 def signal_snapshot(move: float, left: float) -> Dict[str, Any]:
     src = cfg["signal_source"]
     mom = strat.momentum_signal(cfg, move, left, EST_VOL_PCT)
-    if src == "momentum":
-        return mom
-    ter = terry_signal(left)
+    ter = terry_signal(left)  # always read, so Terry's track record builds up even in Momentum mode
     if ter.get("side") and st["round_terry"] is None:
         st["round_terry"] = ter["side"]  # Terry's first call this round, scored when the round ends
+    if src == "momentum":
+        return mom
     if src == "terrycalls":
         return ter
     return strat.fuse_signal(cfg, mom, ter if ter.get("side") else None, st["rounds"], ter.get("lean"))
@@ -1349,6 +1359,8 @@ async def rest_task() -> None:
 
 
 def pm_update(asset: str, bid: Optional[float] = None, ask: Optional[float] = None) -> None:
+    if st["pm_sub"] and asset not in st["pm_sub"]:
+        return  # late message for a round we already dropped
     b = st["books"].setdefault(asset, {})
     if bid is not None:
         b["bid"] = bid
@@ -1406,13 +1418,20 @@ async def pm_ws_task() -> None:
                 async def subscriber():
                     first = True
                     while True:
-                        new = pm_tokens() - st["pm_sub"]
+                        want = pm_tokens()
+                        new = want - st["pm_sub"]
                         if new:
                             msg = ({"assets_ids": sorted(new), "type": "market"} if first
                                    else {"assets_ids": sorted(new), "operation": "subscribe"})
                             await ws.send(json.dumps(msg))
                             st["pm_sub"] |= new
                             first = False
+                        old = st["pm_sub"] - want
+                        if old and not first:  # finished rounds: unsubscribe so the stream stays small
+                            await ws.send(json.dumps({"assets_ids": sorted(old), "operation": "unsubscribe"}))
+                            st["pm_sub"] -= old
+                            for tok in old:
+                                st["books"].pop(tok, None)
                         await asyncio.sleep(0.5)
 
                 helpers = [asyncio.create_task(pinger()), asyncio.create_task(subscriber())]
@@ -1600,6 +1619,93 @@ async def clob_task() -> None:
         await asyncio.sleep(1.5)
 
 
+# ================================================================== LAB ==
+LAB_EVERY = max(1.0, float(os.environ.get("LAB_EVERY_HOURS", "12"))) * 3600
+LAB_FILE = DATA_DIR / "lab_report.json"
+
+
+async def run_lab() -> None:
+    """Runs lab.py in its own low-priority process: trade analytics + replays of the recorded market."""
+    if st["lab_running"]:
+        return
+    st["lab_running"], st["lab_status"] = True, "running"
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        presets = PRESET_LIST + st["my_presets"]
+        (DATA_DIR / "lab_input.json").write_text(json.dumps({"config": {**cfg, "live_trading": False},
+                                                            "presets": presets}, default=str))
+        cmd = [sys.executable, str(BASE_DIR / "lab.py"), str(DATA_DIR)]
+        if shutil.which("nice"):
+            cmd = ["nice", "-n", "15"] + cmd
+        proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(BASE_DIR), stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.STDOUT)
+        assert proc.stdout is not None
+        async for raw in proc.stdout:
+            print(raw.decode(errors="replace").rstrip()[:900], flush=True)
+        rc = await proc.wait()
+        st["lab_status"] = f"finished {datetime.now(TZ).strftime('%b %d %H:%M')}" + ("" if rc == 0 else f" (error {rc})")
+        add_log(f"Lab report {st['lab_status']}.")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        st["lab_status"] = f"failed: {type(e).__name__}: {e}"
+        add_log(f"Lab run failed: {e}")
+    finally:
+        st["lab_running"] = False
+
+
+async def lab_task() -> None:
+    await asyncio.sleep(float(os.environ.get("LAB_START_DELAY_SEC", "150")))
+    while True:
+        await run_lab()
+        await asyncio.sleep(LAB_EVERY)
+
+
+# ============================================================ US MARKETS ==
+US_GATEWAY = os.environ.get("PM_US_GATEWAY", "https://gateway.polymarket.us")
+
+
+def gateway_probe() -> Dict[str, Any]:
+    """Public (no key) look at the US exchange's market lists, to learn how 5-minute BTC markets are named there."""
+    out: Dict[str, Any] = {}
+    for path in ("/v1/search?q=bitcoin", "/v1/search?q=btc%20up%20or%20down", "/v1/markets?limit=100&category=crypto",
+                 "/v1/events?limit=100&category=crypto", "/v1/series"):
+        try:
+            r = requests.get(US_GATEWAY + path, timeout=8, headers={"Accept": "application/json"})
+            txt = r.text
+            row: Dict[str, Any] = {"status": r.status_code, "size": len(txt)}
+            low = txt.lower()
+            snips = []
+            for word in ("updown", "up-or-down", "5m", "btc", "bitcoin"):
+                i = low.find(word)
+                if i >= 0 and len(snips) < 3:
+                    snips.append(txt[max(0, i - 200): i + 300])
+            row["snippets"] = snips
+            if not snips:
+                row["head"] = txt[:300]
+            out[path] = row
+        except Exception as e:  # noqa: BLE001
+            out[path] = {"error": f"{type(e).__name__}: {e}"[:200]}
+    return out
+
+
+async def us_scan_task() -> None:
+    """Once after boot: write what the US exchange lists for BTC into the logs (read-only, places no order)."""
+    await asyncio.sleep(25)
+    res: Dict[str, Any] = {"ts": int(time.time()), "gateway": await asyncio.to_thread(gateway_probe)}
+    if linked():
+        try:
+            res["sdk"] = await asyncio.to_thread(discover_us_markets)
+        except Exception as e:  # noqa: BLE001
+            res["sdk"] = {"error": describe_exc(e)}
+    st["us_scan"] = res
+    for path, row in res["gateway"].items():
+        print(f"USMKT gateway {path}: " + json.dumps(row, default=str)[:1500], flush=True)
+    sdk = res.get("sdk") or {}
+    for k, v in sdk.items():
+        print(f"USMKT sdk {k}: " + json.dumps(v, default=str)[:1500], flush=True)
+
+
 async def engine() -> None:
     """Event-driven: wakes on every price / order-book update, with a 250ms heartbeat for timers."""
     add_log(f"{BOT_NAME}'s 24/7 engine started (paper mode).")
@@ -1630,7 +1736,8 @@ async def lifespan(_app: FastAPI):
         print(f"\n*** ADMIN_TOKEN not set. Temporary dashboard password for this run: {ADMIN_TOKEN}\n"
               f"*** Set ADMIN_TOKEN in your environment to keep it (required for live trading).\n", flush=True)
     tasks = [asyncio.create_task(f()) for f in
-             (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine)]
+             (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
+              lab_task, us_scan_task)]
     try:
         yield
     finally:
@@ -1639,9 +1746,10 @@ async def lifespan(_app: FastAPI):
 
 
 # ================================================================== API ==
-app = FastAPI(title=f"{BOT_NAME} · 5-Minute BTC Up/Down Desk", version="9.0", lifespan=lifespan)
+app = FastAPI(title=f"{BOT_NAME} · 5-Minute BTC Up/Down Desk", version="11.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
                    allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(GZipMiddleware, minimum_size=1500)  # the dashboard polls every second; compressed it is ~8x smaller
 
 
 def require_auth(token: str) -> None:
@@ -1721,7 +1829,13 @@ def track_summary() -> Dict[str, Any]:
             "last": [x["outcome"] for x in r[-8:]]}
 
 
-def build_state(since: Optional[int] = None) -> Dict[str, Any]:
+def static_rev() -> str:
+    """Changes only when the controls schema or the preset list changes, so the dashboard can cache them."""
+    blob = json.dumps([SCHEMA_JSON, PRESET_LIST, st["my_presets"]], sort_keys=True, default=str)
+    return hashlib.md5(blob.encode()).hexdigest()[:10]
+
+
+def build_state(since: Optional[int] = None, have_rev: str = "") -> Dict[str, Any]:
     now = time.time()
     ws = st["window_start"] or window_of(now)
     left = max(0.0, WINDOW - (now - ws))
@@ -1736,8 +1850,9 @@ def build_state(since: Optional[int] = None) -> Dict[str, Any]:
     tot = (up + dn) if up is not None and dn is not None else None
     n_win = st["win_trades"].get(ws, 0)
     sk = streak_info(mode)
-    return {
-        "name": BOT_NAME, "version": "9.0", "server_time": now, "server_time_ms": int(now * 1000), "mode": mode,
+    rev = static_rev()
+    out = {
+        "name": BOT_NAME, "version": "11.0", "server_time": now, "server_time_ms": int(now * 1000), "mode": mode,
         "btc_price": btc, "btc_raw": st["btc"], "basis": round(st["basis"], 2), "window_start": ws, "window_end": ws + WINDOW,
         "window_start_ms": ws * 1000, "window_end_ms": (ws + WINDOW) * 1000, "seconds_left": round(left, 3),
         "window_open": open_price, "open_source": st["open_source"], "partial": st["partial"],
@@ -1761,13 +1876,12 @@ def build_state(since: Optional[int] = None) -> Dict[str, Any]:
         "scoreboard": scoreboard(mode),
         "thinking": st["now_thinking"],
         "chat": st["chat"][-60:],
-        "recent_trades": list(reversed(st["trades"][-50:])),
+        "recent_trades": list(reversed(st["trades"][-30:])),
         "markers": markers_view(floor),
         "history_full": full,
         "history": [[p[0], p[1] + st["basis"]] for p in st["history"] if p[0] >= lo],
         "odds_history": [p for p in st["odds_hist"] if p[0] >= lo],
-        "config": cfg, "config_version": cfg_meta["version"],
-        "schema": SCHEMA_JSON, "presets": PRESET_LIST + [{**p, "custom": True} for p in st["my_presets"]], "preset_keys": PRESET_KEYS,
+        "config": cfg, "config_version": cfg_meta["version"], "static_rev": rev,
         "live": {"enabled": cfg["live_trading"], "ready": ok, "reason": why, "error": st["live_error"],
                  "pnl_today": round(live_pnl_today(), 2), "slug": live_slug(),
                  "loss_budget_left": round(loss_budget_left(), 2)},
@@ -1777,7 +1891,12 @@ def build_state(since: Optional[int] = None) -> Dict[str, Any]:
                  "loss_streak": st["loss_streak"], "pause_left": round(max(0.0, st["pause_until"] - now), 1),
                  "streak": sk, "last10": sk["last10"]},
         "logs": st["logs"][:30],
+        "lab": {"status": st["lab_status"], "running": st["lab_running"]},
     }
+    if have_rev != rev:  # first load, or the schema / presets changed
+        out["schema"], out["preset_keys"] = SCHEMA_JSON, PRESET_KEYS
+        out["presets"] = PRESET_LIST + [{**p, "custom": True} for p in st["my_presets"]]
+    return out
 
 
 @app.get("/")
@@ -1800,15 +1919,15 @@ async def export_data(x_admin_token: str = Header(default="")):
 
 @app.get("/health")
 async def health():
-    return {"ok": True, "name": BOT_NAME, "version": "9.0", "feed": st["feed_source"], "pm_ws": st["pm_status"],
+    return {"ok": True, "name": BOT_NAME, "version": "11.0", "feed": st["feed_source"], "pm_ws": st["pm_status"],
             "odds_source": (st["last_quote"] or {}).get("source"), "ws_reason": st["ws_reason"],
             "mode": "live" if cfg["live_trading"] else "paper"}
 
 
 @app.get("/state")
-async def get_state(since: Optional[int] = None, x_admin_token: str = Header(default="")):
+async def get_state(since: Optional[int] = None, rev: str = "", x_admin_token: str = Header(default="")):
     require_auth(x_admin_token)
-    return build_state(since)
+    return build_state(since, rev)
 
 
 @app.get("/debug/alignment")
@@ -2015,6 +2134,26 @@ async def live_check(x_admin_token: str = Header(default="")):
     except Exception as e:  # noqa: BLE001
         out["account_error"] = describe_exc(e)
     return out
+
+
+@app.get("/lab")
+async def lab_report(x_admin_token: str = Header(default="")):
+    """The latest lab report (trade analytics + market replays), or its status if none exists yet."""
+    require_auth(x_admin_token)
+    try:
+        rep = json.loads(LAB_FILE.read_text())
+    except Exception:  # noqa: BLE001
+        rep = None
+    return {"status": st["lab_status"], "running": st["lab_running"], "report": rep}
+
+
+@app.post("/lab/run")
+async def lab_run(x_admin_token: str = Header(default="")):
+    require_auth(x_admin_token)
+    if st["lab_running"]:
+        return {"status": "already running"}
+    asyncio.create_task(run_lab())
+    return {"status": "started"}
 
 
 @app.get("/why")
