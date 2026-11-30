@@ -505,7 +505,18 @@ function gates(s){const c=s.config,sg=s.signal||{},el=300-s.seconds_left,mv=Math
  ["Odds "+pct(pr)+" within "+pct(c.min_entry_price)+"–"+pct(c.max_entry_price),pr!=null&&pr>=c.min_entry_price&&pr<=c.max_entry_price]]}
 $("veto").onclick=async()=>{try{await post("/config",{winston_veto:!S.config.winston_veto});tick()}catch(e){toast(e.message,true)}};
 $("scalpBtn").onclick=async()=>{try{await post("/config",{scalp_mode:!S.config.scalp_mode});tick()}catch(e){toast(e.message,true)}};
-$("liveChk").onclick=async()=>{const o=$("liveOut");o.hidden=false;o.textContent="Checking (no order is placed)...";try{const r=await fetch(API+"/live-check",{headers:{"X-Admin-Token":TOKEN}});o.textContent=r.ok?JSON.stringify(await r.json(),null,1):"Check failed ("+r.status+")"}catch(e){o.textContent="Check failed: "+e.message}};
+function liveSummary(d){const L=[],ok=b=>b?"OK  ":"NO  ",p=x=>x==null?"-":Math.round(x*100)+"%";
+ L.push(ok(d.live_ready)+"Keys and admin token: "+(d.live_ready?"set":d.live_ready_reason));
+ L.push(ok(d.market_found)+"This round on Polymarket US: "+(d.market_found?d.round.event:(d.market_error||"not found")));
+ if(d.market_found){const u=d.up_price_on_us||{},w=d.down_price_on_us||{},f=d.signal_feed_prices||{};
+  L.push("    Up   buy "+p(u.buy)+" / sell "+p(u.sell)+"   (main feed buy "+p(f.up_ask)+")");
+  L.push("    Down buy "+p(w.buy)+" / sell "+p(w.sell)+"   (main feed buy "+p(f.down_ask)+")")}
+ L.push(ok(!!d.direction_learned)+"Which US contract is Up: "+(d.direction_learned?("learned (LONG = "+d.direction_learned+")"):"still learning (needs two clear-cut rounds)"));
+ if(d.account)L.push("OK  Balance: $"+Number(d.account.buying_power??d.account.cash??0).toFixed(2));else L.push("NO  Balance: "+(d.account_error||"unknown"));
+ if(d.live_stake)L.push(ok(d.live_stake.enough_for_one)+"Live stake per trade: $"+d.live_stake.usd.toFixed(2)+" (limited by "+d.live_stake.limited_by+")");
+ L.push(ok(!d.live_trading)+"Live trading switch: "+(d.live_trading?"ON":"off (turn on with GO LIVE when everything above says OK)"));
+ return L.join("\n")}
+$("liveChk").onclick=async()=>{const o=$("liveOut");o.hidden=false;o.textContent="Checking (no order is placed)...";try{const r=await fetch(API+"/live-check",{headers:{"X-Admin-Token":TOKEN}});if(!r.ok){o.textContent="Check failed ("+r.status+")";return}const d=await r.json();o.textContent=liveSummary(d)+"\n\nDetails:\n"+JSON.stringify(d,null,1)}catch(e){o.textContent="Check failed: "+e.message}};
 function labTable(title,rows,cols){if(!rows||!Object.keys(rows).length)return"";
  return `<h4>${esc(title)}</h4><div class="lt"><table><tr><th></th>${cols.map(c=>`<th>${c[0]}</th>`).join("")}</tr>${Object.entries(rows).map(([k,v])=>`<tr${v._hi?' class="hi"':""}><td>${esc(k)}</td>${cols.map(c=>`<td class="${c[2]?cls(c[1](v)):""}">${c[3]?c[3](c[1](v)):c[1](v)}</td>`).join("")}</tr>`).join("")}</table></div>`}
 const LC=[["Trades",v=>v.n],["Win",v=>v.win_rate+"%"],["P&L",v=>v.pnl,1,usd],["ROI",v=>v.roi_pct,1,x=>(x>=0?"+":"")+x+"%"],["Avg win",v=>v.avg_win,0,usd],["Avg loss",v=>v.avg_loss,0,usd]];

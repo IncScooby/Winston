@@ -2373,8 +2373,14 @@ async def live_check(x_admin_token: str = Header(default="")):
         out["details"] = st["us_last_miss"]
     try:
         out["account"] = await asyncio.to_thread(fetch_account)
+        st["account"] = {**out["account"], "ts": time.time(), "status": "ok", "error": ""}
     except Exception as e:  # noqa: BLE001
         out["account_error"] = describe_exc(e)
+    out["direction_learned"] = os.environ.get("PM_US_LONG_IS", "").strip().upper() or st["us_long_is"]
+    q = st["last_quote"] or {}
+    ref = q.get("up_ask") or q.get("up") or 0.5
+    stake, limiter = live_stake(ref)
+    out["live_stake"] = {"usd": round(stake, 2), "limited_by": limiter, "enough_for_one": stake >= ref + LIVE_SLIPPAGE}
     return out
 
 
