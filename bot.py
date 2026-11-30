@@ -1136,9 +1136,10 @@ def live_buy(route: Dict[str, Any], side: str, ref_price: float, stake: float) -
     us_ask = us_side_px(slug, inst, "buy")
     if us_ask is None:
         raise RuntimeError(f"nobody is selling {side} on Polymarket US right now ({slug})")
-    if us_ask > ref_price + LIVE_MAX_GAP:
+    if abs(us_ask - ref_price) > LIVE_MAX_GAP:  # the two venues disagree: my win-chance math doesn't apply on US
         raise RuntimeError(f"{side} costs {us_ask * 100:.0f}% on Polymarket US vs {ref_price * 100:.0f}% on the signal "
-                           f"feed, more than {LIVE_MAX_GAP * 100:.0f} pts worse, so I skipped it")
+                           f"feed, more than {LIVE_MAX_GAP * 100:.0f} pts apart, so I skipped it (the US round may be "
+                           f"measured from a different starting price)")
     limit = min(0.99, round(us_ask + LIVE_SLIPPAGE, 2))
     qty = int(stake // limit)
     if qty < 1:
