@@ -828,7 +828,9 @@ def get_client():
 
 
 # --- Polymarket US market lookup ----------------------------------------------------------------------------
-# The US exchange does NOT use the global "btc-updown-5m-<ts>" names (that returned 404). Its 5-minute BTC rounds are
+# The US exchange does NOT use the global "btc-updown-5m-<ts>" names (that returned 404). Its 5-minute BTC rounds
+# settle on CF Benchmarks' BRTI, each end point being the AVERAGE of the 60 BRTI prices in the minute before it (the main
+# Polymarket uses one price at the moment), so US odds can sit several points away from the main feed. Its rounds are
 # events in the "btc" series (id 101 when this was written). Each round is matched by its exact start/end time, and
 # the Up/Down direction is read from the market's own outcome text. If anything is ambiguous, live entries are refused
 # (Winston never guesses which contract is "Up" with real money).
