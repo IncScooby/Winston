@@ -524,7 +524,7 @@ def save_state() -> None:
             bk.append({"ts": int(time.time()), "config": cur})
             del bk[:-10]
         payload = {"schema": SCHEMA, "trades": st["trades"][-2000:], "config": cur, "position": st["position"],
-                   "loss_streak": st["loss_streak"], "pause_until": st["pause_until"],
+                   "loss_streak": st["loss_streak"], "pause_until": st["pause_until"], "us_long_is": st["us_long_is"],
                    "rounds": st.get("rounds", [])[-200:], "cfg_backups": bk, "my_presets": st.get("my_presets", [])}
         tmp = STATE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload))
@@ -542,6 +542,8 @@ def load_state() -> None:
             st["cfg_backups"] = list(data.get("cfg_backups", []))[-10:]
             st["my_presets"] = [p for p in data.get("my_presets", []) if isinstance(p, dict) and p.get("values")][:30]
             st["loss_streak"] = int(data.get("loss_streak") or 0)
+            if data.get("us_long_is") in ("UP", "DOWN"):
+                st["us_long_is"] = data["us_long_is"]  # learned once; no need to re-learn after every restart
             st["pause_until"] = float(data.get("pause_until") or 0.0)
             pos = data.get("position")
             if isinstance(pos, dict) and pos.get("side") and pos.get("entry"):
@@ -929,7 +931,7 @@ def learn_long_side(slug: str, ws: int) -> Optional[str]:
         if len(votes) >= 2 and len(set(votes)) == 1:
             st["us_long_is"] = verdict
             add_log(f"Polymarket US: buying LONG on the 5-minute BTC market = buying {verdict} "
-                    f"(US {mid * 100:.0f}% vs main feed Up {up * 100:.0f}%, confirmed twice).")
+                    f"(US {mid * 100:.0f}% vs main feed Up {up * 100:.0f}%, confirmed twice).")  # saved at round end
             return verdict
     return None
 
