@@ -3262,7 +3262,7 @@ def usp_clean_v(raw: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
         v["decide"] = raw["decide"]
     if raw.get("entry") in ("taker", "maker"):
         v["entry"] = raw["entry"]
-    if raw.get("exit_on") in ("us", "main"):
+    if raw.get("exit_on") in ("us", "main", "main_rules"):
         v["exit_on"] = raw["exit_on"]
     if raw.get("tp") in ("taker", "maker", "none"):
         v["tp"] = raw["tp"]

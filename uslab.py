@@ -41,7 +41,8 @@ DEFAULT_V: Dict[str, Any] = {
     "tp": "taker",        # "taker": sell at the bid when the target is reached, "maker": rest a sell AT the target (free),
                           # "none": no target at all (sell only on the stop/time rules, or hold to the end)
     "max_gap": 0.0,       # skip when the US price is more than this far from the main feed (0 = off)
-    "exit_on": "us",      # "us": Winston's exit rules on the US book, "main": sell when main Winston sells
+    "exit_on": "us",      # "us": Winston's exit rules on the US book, "main": sell when main Winston sells,
+                          # "main_rules": Winston's exit rules with this account's changes, on the main market's prices
                           # (only with decide "main"; a resting sell at the target can still fill first)
     "strict": True,       # resting orders fill only when the price trades a cent through them
     "cfg": {},            # strategy settings changed for Polymarket US (take_profit, stop_loss, rev_exit_pct, ...)
@@ -176,6 +177,7 @@ class USPaper:
         qm, qu = self.quotes(r)
         if qu:
             self.last_qu = qu
+        self.last_qm = qm
         decide_us = self.v["decide"] == "us"
         self.hist.append(qu if decide_us else qm)
         if decide_us and self.usT and r.get("raw"):
@@ -208,6 +210,7 @@ class USPaper:
             self.stats["busy"] += 1  # still holding the last one on US (exit_on "us" can sell later than main)
             return
         self.stats["signals"] += 1
+        self.last_qm = qm
         self._enter(t, self.ws + t, side, qm, qu, None, None)
 
     def follow_sell(self, t: int, why: str, qu) -> bool:
@@ -307,6 +310,10 @@ class USPaper:
         self.pos = {"side": side, "entry": round(px, 4), "shares": c, "stake": self.stake, "opened_at": now, "peak": px,
                     "inval_since": None, "t_in": t, "p": p, "edge": edge, "ws": self.ws,
                     "fee_in": round(self._fee(c, px), 4) if taker else 0.0, "maker_in": not taker}
+        m = getattr(self, "last_qm", None)
+        ref = S.fill_px(m, side, "buy") if m else px  # the same buy on the main market, for exit_on "main_rules"
+        self.pos["ref"] = {"side": side, "entry": round(ref, 4), "opened_at": now, "peak": ref, "inval_since": None,
+                           "tp_since": None}
         if self.v["tp"] == "maker":
             self.pos["tp_px"] = round(min(px + self.cfg["take_profit"], 0.99), 2)
         self.events.append(f"BUY {side} at {px:.2f} ({'resting order, no fee' if not taker else 'taking the ask'})"
@@ -324,10 +331,10 @@ class USPaper:
         if xp:
             if bid >= xp["px"] + (0.01 if self.v["strict"] else 0.0) - 1e-9:
                 self.stats["maker_exit_filled"] += 1
-                self._close(xp["px"], f"sold with Winston ({xp['why']}, resting sell)", t, taker=False)
+                self._close(xp["px"], self._why(xp["why"]) + " (resting sell)", t, taker=False)
             elif t - xp["t"] >= self.v["exit_maker_wait"]:
                 self.stats["maker_exit_missed"] += 1
-                self._close(bid, f"sold with Winston ({xp['why']})", t, taker=True)
+                self._close(bid, self._why(xp["why"]), t, taker=True)
             return
         if pos.get("tp_px") and bid >= pos["tp_px"] + (0.01 if self.v["strict"] else 0.0) - 1e-9:
             self._close(pos["tp_px"], "take profit (resting sell)", t, taker=False)
@@ -336,9 +343,22 @@ class USPaper:
         if self.v["decide"] == "main" and self.v["exit_on"] == "main":
             return  # it sells when main Winston sells (or the resting sell fills first, or the round settles)
         recent = (self.raws if self.v["decide"] == "us" else self.prices)[-12:]
-        reason, _ = S.exit_reason(self.ecfg, pos, qu, t, move, now, True, recent)
+        if self.v["exit_on"] == "main_rules" and self.v["decide"] == "main":
+            # Winston's exit rules (with this account's changes) judged on the main market's prices, sold on US
+            qm = getattr(self, "last_qm", None)
+            if qm is None:
+                return
+            reason, _ = S.exit_reason(self.ecfg, pos["ref"], qm, t, move, now, True, recent)
+            if reason and self.v.get("exit_maker_wait") and reason.startswith("take profit"):
+                pos["exit_pend"] = {"px": qu[pos["side"].lower() + "_ask"], "t": t, "why": reason}
+                return
+        else:
+            reason, _ = S.exit_reason(self.ecfg, pos, qu, t, move, now, True, recent)
         if reason:
             self._close(bid, reason, t, taker=True)
+
+    def _why(self, why: str) -> str:
+        return f"sold with Winston ({why})" if self.v["exit_on"] == "main" else why
 
     def _close(self, px: float, reason: str, t: int, taker: bool) -> Dict[str, Any]:
         pos = self.pos
@@ -475,15 +495,18 @@ VARIANTS: List[tuple] = [
     ("Instant buy and sell, US exit rules", {}),
     ("Sell with Winston, take profits with a resting sell at the ask (3s)", {**WITH, "exit_maker_wait": 3}),
     ("Sell with Winston, take profits with a resting sell at the ask (8s)", {**WITH, "exit_maker_wait": 8}),
+    ("Winston's exit rules on main prices", {"exit_on": "main_rules"}),
+    ("Winston's exit rules on main prices, no quick exit", {"exit_on": "main_rules", "cfg": NOQ}),
+    ("Winston's exit rules on main prices, no quick exit, profit sells rest 3s",
+     {"exit_on": "main_rules", "exit_maker_wait": 3, "cfg": NOQ}),
+    ("Winston's exit rules on main prices, no quick exit, stop 8 pts",
+     {"exit_on": "main_rules", "cfg": {**NOQ, "stop_loss": 0.08}}),
+    ("Winston's exit rules on main prices, no quick exit, target 15 pts",
+     {"exit_on": "main_rules", "cfg": {**NOQ, "take_profit": 0.15}}),
     ("Resting buy at the bid (10s), resting sell, else sell with Winston",
      {**WITH, "entry": "maker", "maker_wait": 10, "tp": "maker"}),
-    ("Resting buy 1c above the bid (10s), resting sell, else sell with Winston",
-     {**WITH, "entry": "maker", "improve": 0.01, "maker_wait": 10, "tp": "maker"}),
-    ("Resting buy at the bid (25s), resting sell, else sell with Winston",
-     {**WITH, "entry": "maker", "maker_wait": 25, "tp": "maker"}),
     ("Resting buy (10s), resting sell, US exit rules, no quick exit",
      {"entry": "maker", "maker_wait": 10, "tp": "maker", "cfg": NOQ}),
-    ("Resting sell at 6 pts, else sell with Winston", {**WITH, "tp": "maker", "cfg": {"take_profit": 0.06}}),
     ("Resting sell at 15 pts, else sell with Winston", {**WITH, "tp": "maker", "cfg": {"take_profit": 0.15}}),
     ("Skip when US costs 2+ pts more, resting sell, else sell with Winston",
      {**WITH, "tp": "maker", "max_gap": 0.02}),
@@ -503,7 +526,8 @@ def summarize(eng: USPaper, wins: List[Dict[str, Any]]) -> Dict[str, Any]:
     st = eng.stats
     ex: Dict[str, Dict[str, Any]] = {}
     for t in T:
-        k = t["reason"]
+        k = t["reason"].replace(" (resting sell)", " (resting)") if not t["reason"].startswith("take profit (resting sell)") \
+            else t["reason"]
         if k.startswith("sold with Winston ("):  # by Winston's own reason: which of its sells work on US
             k = "with Winston: " + k[len("sold with Winston ("):].split(",")[0].rstrip(")")
             if t.get("maker_out"):
