@@ -3322,6 +3322,10 @@ def usp_tick(q: Dict[str, Any], elapsed: float, ws: int) -> None:
             eng.end_round(usp_outcome(USP["ws"]))
         eng.set_cfg({**cfg}, USP["v"], USP["stake"])  # follow the owner's current settings, round by round
         eng.new_round(ws, st["window_open"], st["us_T"].get(ws))
+        # like main Winston: no new trades in a round it joined late (after a restart or a fresh start)
+        eng.sit_out = bool(st["partial"]) or elapsed > 5
+        if eng.sit_out:
+            add_log("[US PAPER] Joined this round late: sitting it out.")
         USP["ws"] = ws
         usp_save()
     eng.target = st["window_open"]  # Terry's price-to-beat can replace the feed's open a few seconds in

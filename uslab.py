@@ -116,6 +116,7 @@ class USPaper:
             self.rets, self.outcomes = [], []
         self.prev_ws, self.ws, self.target, self.usT = ws, ws, target, usT
         self.n_tr = self.n_loss = 0
+        self.sit_out = False  # set by the live account when it joins a round late (restart or fresh test)
         self.blocked: set = set()
         self.side_since = {"side": None, "t": 0}
         self.prices: List[float] = []
@@ -180,7 +181,8 @@ class USPaper:
         lean = "UP" if move >= cfg["min_btc_move"] else "DOWN" if move <= -cfg["min_btc_move"] else None
         if self.side_since["side"] != lean:
             self.side_since = {"side": lean, "t": t}
-        if not (cfg["entry_min_sec"] <= t <= cfg["entry_max_sec"]) or self.n_tr >= cfg["max_trades_per_window"]:
+        if self.sit_out or not (cfg["entry_min_sec"] <= t <= cfg["entry_max_sec"]) \
+                or self.n_tr >= cfg["max_trades_per_window"]:
             return
         if self.pause_until and now >= self.pause_until:
             self.pause_until, self.loss_streak = 0.0, 0
