@@ -586,7 +586,10 @@ def fix_main(d: Path, uid: str) -> None:
 
 
 if __name__ == "__main__":
-    if "--fix" in sys.argv:
+    if "--us" in sys.argv:
+        import uslab
+        uslab.main(Path(sys.argv[1]))
+    elif "--fix" in sys.argv:
         fix_main(Path(sys.argv[1]), sys.argv[sys.argv.index("--fix") + 1])
     elif "--community" in sys.argv:
         community_main(Path([a for a in sys.argv[1:] if not a.startswith("--")][0]))

@@ -322,6 +322,23 @@ body.explain .tipOn{outline:2px solid var(--sk);outline-offset:2px}
 @keyframes bar{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
 [data-theme=vice] .sheet.story{border-color:#ff3d9a88;box-shadow:0 0 40px #ff3d9a33}
 [data-theme=vice] .btn.pri{background:linear-gradient(135deg,#ff3d9a,#ff8a4d);border-color:transparent;color:#1a0630}
+.usnow{margin:0 0 12px;padding:10px 12px;border:1px solid var(--ln2);border-radius:10px;background:var(--pn2);font-size:13px}
+.usg{display:grid;grid-template-columns:minmax(84px,auto) 1fr 1fr;gap:5px 10px;align-items:baseline}.usg>b{font:600 11px var(--ui);color:var(--mu)}.usg>span{color:var(--mu);font-size:12px}.usg>em{font:600 13px var(--mono);font-style:normal;color:var(--tx)}
+.usnow .usft{margin-top:8px;padding-top:7px;border-top:1px solid var(--ln);color:var(--mu);font-size:12px;line-height:1.5}.usnow .usft b{color:var(--tx)}
+.usdot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--dn);margin-right:5px;vertical-align:1px}.usdot.on{background:var(--up)}
+.ushd{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:4px}.ushd h3{margin:0}
+#usSince{margin:4px 0 10px}
+.uspos{margin:0 0 12px;padding:10px 12px;border:1px solid var(--sk);border-radius:10px;background:var(--pn2);font-size:13px;line-height:1.55}.uspos.pend{border-style:dashed;border-color:var(--am)}
+.usset{margin:0 0 14px;border:1px solid var(--ln2);border-radius:10px;background:var(--pn2);padding:0 12px}.usset>summary{cursor:pointer;padding:11px 0;font:700 13px var(--ui);list-style-position:inside}.usset[open]{padding-bottom:12px}
+.usf{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px}.usfw{grid-column:1/-1}.usfw>span{display:block;font-size:12px;color:var(--mu);margin-top:6px}.usfw .seg{margin:4px 0 6px}
+.usn{display:flex;align-items:center;gap:8px;font-size:13px;min-height:40px}.usn span{flex:1;min-width:0}.usn i{font-style:normal;color:var(--mu);font-size:12px;width:22px}.usn .num{width:74px;flex:none}.usn .num::placeholder{color:var(--mu);opacity:.75}
+.usw{grid-column:1/-1}.usfw .seg.seg3{grid-template-columns:1fr 1fr 1fr}.usf.taker .usmk{display:none}
+@media(max-width:700px){.usf{grid-template-columns:1fr}}
+.usl{border:1px solid var(--ln);border-radius:10px;overflow:hidden;background:var(--pn2)}.usl:empty{display:none}#usBody{max-height:420px;overflow-y:auto}
+.usl>div{display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:3px 12px;padding:9px 12px;border-bottom:1px solid var(--ln)}.usl>div:last-child{border-bottom:0}
+.usl .a{font-size:13px;min-width:0}.usl .a .side{margin-right:6px}.usl .r{font:700 13px var(--mono);text-align:right}.usl small{grid-column:1/-1;color:var(--mu);font-size:12px;line-height:1.45}
+.usl>div.hi{box-shadow:inset 3px 0 0 var(--up);background:rgba(80,220,160,.07)}
+#usLab .best{margin:8px 0;padding:8px 10px;border:1px solid var(--up);border-radius:8px}
 .shd{margin:0 0 10px;padding:10px 12px;border:1px solid var(--ln2);border-radius:10px;background:var(--pn2);font-size:13px;line-height:1.5}.shd>div{margin-top:4px}.shd span{display:inline-block;min-width:44px;color:var(--mu)}
 .fxl{list-style:none;margin:8px 0 0;padding:0}.fxl li{padding:10px 0;border-bottom:1px solid var(--ln)}.fxl .h{display:flex;justify-content:space-between;gap:10px;font-weight:700;font-size:14px}
 .fxl .h span:last-child{flex:none;font-size:12px;color:var(--mu)}.fxl .h .ok{color:var(--up)}.fxl .g{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:4px;font-size:12.5px;color:var(--mu)}.fxl .g b{font-family:var(--mono);font-weight:600}
@@ -330,7 +347,7 @@ body.explain .tipOn{outline:2px solid var(--sk);outline-offset:2px}
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
 <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 4v16h16M8 15l3-4 3 2 5-6"/></symbol>
-<symbol id="i-wallet" viewBox="0 0 24 24"><path d="M4 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h11M16 14h2"/></symbol>
+<symbol id="i-book" viewBox="0 0 24 24"><path d="M4 6h9M4 10h14M4 14h6M4 18h11"/></symbol><symbol id="i-wallet" viewBox="0 0 24 24"><path d="M4 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h11M16 14h2"/></symbol>
 <symbol id="i-award" viewBox="0 0 24 24"><circle cx="12" cy="9" r="5"/><path d="m8.5 13.5-1.5 7.5 5-3 5 3-1.5-7.5"/></symbol>
 <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
 <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
@@ -387,7 +404,7 @@ body.explain .tipOn{outline:2px solid var(--sk);outline-offset:2px}
 <div class="say" id="sayWin"><svg class="ic"><use href="#i-cpu"/></svg><div><b>Winston</b> <span id="sayW">…</span></div></div>
 </div></div>
 <div class="card tabsc">
-<div class="tabs" id="tabs"><button data-t="ctl" class="on"><svg class="ic"><use href="#i-sliders"/></svg>Controls</button><button data-t="pro" class="pro-only"><svg class="ic"><use href="#i-chart"/></svg>Pro chart</button><button data-t="trd"><svg class="ic"><use href="#i-wallet"/></svg>Trades</button><button data-t="str" class="pro-only"><svg class="ic"><use href="#i-award"/></svg>Streaks</button><button data-t="brn" class="pro-only"><svg class="ic"><use href="#i-cpu"/></svg>Signals</button><button data-t="log" class="pro-only"><svg class="ic"><use href="#i-list"/></svg>Log</button><button data-t="usr" id="tabUsr" hidden><svg class="ic"><use href="#i-users"/></svg>Users</button></div>
+<div class="tabs" id="tabs"><button data-t="ctl" class="on"><svg class="ic"><use href="#i-sliders"/></svg>Controls</button><button data-t="pro" class="pro-only"><svg class="ic"><use href="#i-chart"/></svg>Pro chart</button><button data-t="trd"><svg class="ic"><use href="#i-wallet"/></svg>Trades</button><button data-t="str" class="pro-only"><svg class="ic"><use href="#i-award"/></svg>Streaks</button><button data-t="brn" class="pro-only"><svg class="ic"><use href="#i-cpu"/></svg>Signals</button><button data-t="log" class="pro-only"><svg class="ic"><use href="#i-list"/></svg>Log</button><button data-t="us" id="tabUS" class="pro-only" hidden><svg class="ic"><use href="#i-book"/></svg>Polymarket US</button><button data-t="usr" id="tabUsr" hidden><svg class="ic"><use href="#i-users"/></svg>Users</button></div>
 <div class="pane on" id="p_ctl">
 <div class="mu pro-only" style="font-size:12px">Presets set every control at once. The highlighted one matches your current settings.</div><div class="mu simple-only" style="font-size:13px">Pick a style. Each one sets all of Winston's settings at once. The highlighted one is in use now.</div>
 <div class="pre" id="pre"></div>
@@ -403,6 +420,38 @@ body.explain .tipOn{outline:2px solid var(--sk);outline-offset:2px}
 <div class="pane" id="p_str"><div class="tiles" id="tiles"></div><h3>Past leans <span class="mu" style="font-weight:500">(recorded while this page is open)</span></h3><div id="leans"></div></div>
 <div class="pane" id="p_brn"><div class="two"><div class="brain"><h4><svg class="ic"><use href="#i-radio"/></svg>Terry</h4><div id="terryTxt">…</div></div><div class="brain"><h4><svg class="ic"><use href="#i-cpu"/></svg>Winston</h4><div id="think">…</div></div></div><div class="feed" id="feed"></div></div>
 <div class="pane" id="p_log"><pre id="liveOut" class="hint" hidden style="white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto;margin:0 0 8px;padding:10px;border:1px solid var(--ln2);border-radius:10px;background:var(--pn2);font:12px var(--mono)"></pre><div class="row" style="margin-bottom:8px"><button class="btn" id="dlData">Download data (zip)</button><button class="btn" id="liveChk">Check live setup</button><button class="btn" id="labBtn">Lab report</button><span class="hint">Recorded market rows, trade events and saved state, for backtesting.</span></div><div id="labOut" class="lab" hidden></div><div class="hint" id="oddsDiag" style="margin-bottom:8px"></div><pre id="log"></pre></div>
+<div class="pane" id="p_us">
+<div class="usnow" id="usNow" data-tip="The same 5-minute Bitcoin round on two exchanges. Polymarket US is where your real money trades. Main is the Polymarket feed Winston reads for its signals. Their prices and even their start prices differ, so a trade can do better on one than the other."><p class="hint">Loading Polymarket US…</p></div>
+<div class="ushd"><h3>US paper account</h3><button class="tgl" role="switch" id="usOn" aria-checked="false" data-tip="Turns the US paper account on or off. It trades pretend money with Polymarket US's real prices and fees, separately from your main paper account."><i></i><span>Off</span></button></div>
+<p class="hint" id="usSince"></p>
+<div class="tiles" id="usTiles"></div>
+<div id="usPos"></div>
+<details class="usset" id="usSet"><summary data-tip="How the US paper account buys and sells. Blank boxes follow your main settings.">How it trades <span class="hint" id="usSetSum"></span></summary>
+<div class="usf">
+<div class="usfw" data-tip="What decides a trade. Main odds: the same signal as your main Winston. US odds: Winston reads Polymarket US's own prices and start price instead."><span>Decide with</span><div class="seg" id="usDecide"><button data-v="main">Main odds</button><button data-v="us">US odds</button></div></div>
+<div class="usfw" data-tip="Taking the ask buys at once and pays the taker fee. A resting buy waits in the order book at a lower price with no fee, but it only fills if someone sells down to it."><span>Buy by</span><div class="seg" id="usEntry"><button data-v="taker">Take the ask</button><button data-v="maker">Resting buy</button></div></div>
+<div class="usfw" data-tip="Resting sell: right after buying, Winston leaves a sell order at the take-profit price. It pays no fee and fills when the price gets there. Take the bid: sells at once when the target is reached, and pays the fee. No target: never sells for a profit early. It sells on the stop or late in the round, or rides a winner to the end."><span>Take profit by</span><div class="seg seg3" id="usTpBy"><button data-v="maker">Resting sell</button><button data-v="taker">Take the bid</button><button data-v="none">No target</button></div></div>
+<label class="usn" data-tip="How many points above the buy price to sell for a profit."><span>Take profit</span><input type="number" class="num" id="usTp" step="1" min="1" max="99" inputmode="decimal"><i>pts</i></label>
+<label class="usn" data-tip="Sell when the price falls this many points below the buy price."><span>Stop loss</span><input type="number" class="num" id="usSl" step="0.5" min="0.5" max="99" inputmode="decimal"><i>pts</i></label>
+<label class="usn" data-tip="Sell at once if Bitcoin turns against the trade by this percent in a few seconds. 0 turns it off. On Polymarket US the fee often makes this lose money."><span>Quick exit</span><input type="number" class="num" id="usQx" step="0.005" min="0" max="1" inputmode="decimal"><i>%</i></label>
+<label class="usn" data-tip="Only buy when the price is at least this. Cheap contracts mostly lose."><span>Buy from</span><input type="number" class="num" id="usMin" step="1" min="0" max="99" inputmode="decimal"><i>%</i></label>
+<label class="usn" data-tip="Only buy when the price is at most this. Expensive contracts leave little room to profit."><span>Buy up to</span><input type="number" class="num" id="usMax" step="1" min="1" max="100" inputmode="decimal"><i>%</i></label>
+<label class="usn" data-tip="When a winning trade is priced above this, keep it to the end of the round instead of selling."><span>Ride to the end above</span><input type="number" class="num" id="usRide" step="1" min="50" max="100" inputmode="decimal"><i>%</i></label>
+<label class="usn usmk" data-tip="How long a resting buy waits for a seller before Winston cancels it."><span>Resting buy waits</span><input type="number" class="num" id="usWait" step="1" min="2" max="120" inputmode="numeric"><i>sec</i></label>
+<label class="usn usmk" data-tip="How many cents above the best bid to place a resting buy. Higher fills more often but costs more."><span>Resting buy above the bid</span><input type="number" class="num" id="usImp" step="1" min="0" max="5" inputmode="numeric"><i>¢</i></label>
+<label class="usn" data-tip="Skip a trade when Polymarket US prices it this many points away from main. 0 never skips."><span>Skip if US is off by more than</span><input type="number" class="num" id="usGap" step="1" min="0" max="50" inputmode="decimal"><i>pts</i></label>
+<label class="usn" data-tip="Pretend dollars per trade."><span>Stake</span><input type="number" class="num" id="usStake" step="1" min="1" max="5000" inputmode="decimal"><i>$</i></label>
+<label class="swl usw" data-tip="On: a resting order counts as filled only when the price moves a cent past it, as it usually has to for real. Off: it fills as soon as the price touches it, which is too hopeful."><span>Careful fills</span><input type="checkbox" class="sw" id="usStrict"></label>
+</div>
+<p class="hint">Blank boxes follow your main settings (shown in grey). Winston's other settings, like when to buy in the round and the entry checklist, always come from your main settings.</p>
+<div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn pri" id="usSave">Save</button><button class="btn" id="usSaveNew" data-tip="Saves these settings and clears the results, so the count only covers trades made with them.">Save and start fresh</button><button class="btn" id="usUndo">Undo changes</button></div>
+</details>
+<h3>Trades on Polymarket US <span class="mu" style="font-weight:500">(paper)</span></h3>
+<div class="usl" id="usBody"></div>
+<div class="mu" id="usNoT" style="padding:10px 2px">No trades yet. They show up here as the US paper account trades.</div>
+<h3 style="margin-top:16px">US lab</h3>
+<div class="lab" id="usLab"><p class="hint">Loading…</p></div>
+</div>
 <div class="pane" id="p_usr"><div class="row sp" style="margin-bottom:10px"><span class="hint" id="usrSt">Accounts on this desk.</span><button class="btn" id="usrReload">Refresh</button></div><div class="utw"><table class="ut"><thead><tr><th>Username</th><th>Joined</th><th>Last login</th><th>Mode</th><th class="n">Paper P&amp;L</th><th class="n">Live P&amp;L</th><th>Keys linked</th><th>Live access</th><th><span class="sr">Remove</span></th></tr></thead><tbody id="usrBody"></tbody></table></div><p class="hint" style="margin:10px 2px 0">Live access lets an account switch on real-money trading. Without it the account can only paper trade.</p>
 <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:14px"><button class="btn" id="comBtn">Community report</button><button class="btn" id="comRun">Run it now</button><button class="btn" id="comDl">Download community data (zip)</button></div>
 <p class="hint" style="margin:6px 2px 0">Everyone else's accounts, kept separate from your own Lab report and logs. Usernames only.</p>
@@ -916,7 +965,7 @@ $("amOut").onclick=logout;
 function applyMe(me){ME=me||null;const own=!!me&&me.role==="owner";
  $("acctWrap").hidden=!me;if(!me)closeMenu();
  else{$("acctName").textContent=me.username||"Account";$("amName").textContent=me.username||"";$("amRole").textContent=own?"Owner":me.live_approved?"Live trading approved":"Paper trading"}
- $("tabUsr").hidden=!own;if(!own&&$("tabUsr").classList.contains("on"))document.querySelector('#tabs [data-t="ctl"]').click();
+ $("tabUsr").hidden=!own;$("tabUS").hidden=!own;if(!own&&($("tabUsr").classList.contains("on")||$("tabUS").classList.contains("on")))document.querySelector('#tabs [data-t="ctl"]').click();
  if(me&&me.needs_terms&&!AUTH&&!$("termsModal").classList.contains("show")&&Date.now()-TACC>4000)
   openTerms("terms",{lock:true,fresh:true,accept:"I agree",onAccept:async v=>{await post("/auth/accept-terms",{version:v});TACC=Date.now();if(S&&S.me)S.me.needs_terms=false;toast("Thanks. The updated terms are accepted.")}})}
 /* owner: Users tab */
@@ -953,6 +1002,86 @@ async function showCommunity(){const o=$("comOut");o.hidden=false;o.innerHTML='<
 $("comBtn").onclick=showCommunity;
 $("comRun").onclick=async()=>{try{const r=await post("/community/run");toast(r.status==="started"?"Community report started. Check back in a few minutes.":"Already running.")}catch(e){toast(e.message,true)}};
 $("comDl").onclick=async()=>{try{const r=await fetch(API+"/export/community",{headers:{"X-Admin-Token":TOKEN}});if(!r.ok)throw new Error("Download failed ("+r.status+")");const u=URL.createObjectURL(await r.blob()),a=document.createElement("a");a.href=u;a.download="winston-community.zip";a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);toast("Downloaded winston-community.zip")}catch(e){toast(e.message,true)}};
+/* ===== Polymarket US tab (owner, Pro): live US vs main prices, the US paper account, the US lab ===== */
+let US=null,USDIRTY=false,USN=0,USLABK="";
+const cents=p=>p==null?"–":Math.round(p*100)+"¢";
+const usOpen=()=>$("p_us").classList.contains("on")&&document.visibilityState==="visible";
+const USOV=[["usTp","take_profit",100],["usSl","stop_loss",100],["usQx","rev_exit_pct",1],["usMin","min_entry_price",100],["usMax","max_entry_price",100],["usRide","hold_to_settle_price",100]];
+const usR=(x,m)=>Math.round(x*m*1000)/1000;
+function usSeg(id,val){document.querySelectorAll("#"+id+" button").forEach(b=>b.classList.toggle("on",b.dataset.v===val))}
+function usSegVal(id){const b=document.querySelector("#"+id+" button.on");return b?b.dataset.v:undefined}
+function usTaker(){$("usSet").querySelector(".usf").classList.toggle("taker",usSegVal("usEntry")!=="maker")}
+function usFill(d){const v=d.v||{},c=v.cfg||{},B=d.base||{};
+ usSeg("usDecide",v.decide||"main");usSeg("usEntry",v.entry||"taker");usSeg("usTpBy",v.tp||"taker");
+ USOV.forEach(([id,k,m])=>{const e=$(id);e.value=c[k]==null?"":usR(c[k],m);e.placeholder=B[k]==null?"":String(usR(B[k],m))});
+ $("usWait").value=v.maker_wait??10;$("usImp").value=Math.round((v.improve||0)*100);$("usGap").value=Math.round((v.max_gap||0)*100);
+ $("usStake").value=d.stake??"";$("usStrict").checked=v.strict!==false;usTaker();USDIRTY=false;usSum(d)}
+function usSum(d){const v=d.v||{},c=v.cfg||{},B=d.base||{},qx=c.rev_exit_pct??B.rev_exit_pct;
+ $("usSetSum").textContent=": "+[v.decide==="us"?"US odds":"main odds",v.entry==="maker"?"resting buy":"takes the ask",v.tp==="maker"?"resting sell":v.tp==="none"?"no target":"takes the bid",qx?"quick exit "+qx+"%":"no quick exit"].join(", ")}
+function usBody(){const o={};USOV.forEach(([id,k,m])=>{const x=$(id).value.trim();o[k]=x===""||isNaN(+x)?null:+x/m});
+ const stake=+$("usStake").value;
+ return {decide:usSegVal("usDecide"),entry:usSegVal("usEntry"),tp:usSegVal("usTpBy"),maker_wait:+$("usWait").value||10,improve:(+$("usImp").value||0)/100,
+  max_gap:(+$("usGap").value||0)/100,strict:$("usStrict").checked,cfg:o,stake:stake>0?stake:undefined}}
+async function usSave(fresh){const b=usBody();
+ if(fresh){if(!confirm("Save these settings and clear the US paper results so far?"))return;b.reset=true}
+ try{const d=await post("/us/settings",b);usFill(d);usRender(d);toast(fresh?"Saved. A fresh US test starts now.":"US settings saved")}catch(e){toast(e.message,true)}}
+function usRender(d){US=d;const n=d.now||{},A=d.all||{},T=d.today||{},X=d.stats||{};
+ const gap=n.us_up_ask!=null&&n.main_up_ask!=null?Math.round((n.us_up_ask-n.main_up_ask)*100):null;
+ const sd=n.us_start!=null&&n.main_start!=null?n.us_start-n.main_start:null;
+ const vs=s=>s==null||n.btc==null?"<em>–</em>":`<em class="${n.btc>=s?"up":"dn"}">${n.btc>=s?"Up":"Down"} $${Math.abs(n.btc-s).toFixed(2)}</em>`;
+ $("usNow").innerHTML=`<div class="usg"><span></span><b>Polymarket US</b><b>Main</b>`
+  +`<span>Up: sell / buy</span><em>${cents(n.us_up_bid)} / ${cents(n.us_up_ask)}</em><em>${cents(n.main_up_bid)} / ${cents(n.main_up_ask)}</em>`
+  +`<span>Start price</span><em>${n.us_start!=null?money(n.us_start):"–"}</em><em>${n.main_start!=null?money(n.main_start):"–"}</em>`
+  +`<span>BTC vs start</span>${vs(n.us_start)}${vs(n.main_start)}</div>`
+  +`<div class="usft"><span class="usdot${n.stream==="live"?" on":""}"></span>US price stream ${n.stream==="live"?"live":"down"}${n.seconds_left!=null&&n.seconds_left>=0?", "+mmss(n.seconds_left)+" left in the round":""}.`
+  +(gap!=null?` Buying Up costs <b>${gap===0?"the same":Math.abs(gap)+" pts "+(gap>0?"more":"less")}</b> on US.`:"")
+  +(sd!=null&&Math.abs(sd)>=0.01?` US starts <b>$${Math.abs(sd).toFixed(2)} ${sd>0?"higher":"lower"}</b>.`:"")+`</div>`;
+ const on=!!d.enabled,t=$("usOn");t.setAttribute("aria-checked",String(on));t.querySelector("span").textContent=on?"On":"Off";
+ $("usSince").textContent=(on?"":"Paused. ")+"Pretend money on Polymarket US's real prices and fees, "+plain(d.stake||0)+" a trade"
+  +(d.started?", counting since "+new Date(d.started*1000).toLocaleString([],{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"")+".";
+ const tile=(l,v,c,tip)=>`<div class="tile"${tip?` data-tip="${esc(tip)}"`:""}><small>${l}</small><b class="${c||""}">${v}</b></div>`;
+ $("usTiles").innerHTML=tile("Today, "+(T.n||0)+" trade"+(T.n===1?"":"s"),usd(T.pnl||0),T.n?cls(T.pnl):"")
+  +tile("All, "+(A.n||0)+" trade"+(A.n===1?"":"s"),usd(A.pnl||0),A.n?cls(A.pnl):"")
+  +tile("Won",A.n?Math.round(A.wins/A.n*100)+"%":"–","","Share of trades that made money, after fees.")
+  +tile("Fees paid",plain(A.fees||0),"","Polymarket US fees for taking the ask or bid. Resting orders and holding to the end pay none.")
+  +tile("Resting sells filled",String(X.maker_tp_filled||0),"","Trades that hit their take-profit price, where the resting sell filled with no fee.")
+  +(X.maker_entry_posted?tile("Resting buys filled",(X.maker_entry_filled||0)+" of "+X.maker_entry_posted,"","Resting buys that found a seller before they were cancelled."):"");
+ const P=d.position,Q=d.pending;
+ $("usPos").innerHTML=P?`<div class="uspos">Open: <span class="side ${P.side}">${P.side}</span> bought at <b>${cents(P.entry)}</b> ${P.maker_in?"with a resting buy (no fee)":"by taking the ask ("+plain(P.fee_in)+" fee)"}.`
+   +(P.now_bid!=null?` It sells for ${cents(P.now_bid)} now: <b class="${cls(P.unrealized)}">${usd(P.unrealized)}</b> if sold, after fees.`:"")
+   +(P.tp_px?` Resting sell waiting at <b>${cents(P.tp_px)}</b>.`:"")+`</div>`
+  :Q?`<div class="uspos pend">Resting buy <span class="side ${Q.side}">${Q.side}</span> at <b>${cents(Q.px)}</b>, waiting for a seller. Placed at ${mmss(Q.t)} into the round, cancelled after ${(d.v||{}).maker_wait||10}s.</div>`:"";
+ const R=d.recent||[];$("usNoT").hidden=!!R.length;
+ const hm=t=>new Date(t*1000).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
+ const how=x=>(x.maker_in?"Resting buy":"Took the ask")+", "+(/^(settled|round ended)/.test(x.reason)?"held to the end":x.maker_out?"resting sell":"took the bid");
+ $("usBody").innerHTML=R.map(x=>`<div><span class="a"><span class="side ${x.side}">${x.side}</span>${cents(x.entry)} → ${cents(x.exit)}, ${esc(x.reason)}</span><b class="r ${cls(x.pnl)}">${usd(x.pnl)}</b><small>${hm(x.closed_at)}. ${how(x)}. ${x.fee>0?plain(x.fee)+" fees":"No fees"}.</small></div>`).join("");
+ const k=(d.lab&&d.lab.generated)+"|"+d.lab_running+"|"+d.lab_status;if(k!==USLABK){USLABK=k;usLab(d)}}
+function usLab(d){const L=d.lab,o=$("usLab");
+ let h=`<div class="row sp"><span class="hint">${esc(d.lab_running?"Running now, about a minute.":"Status: "+d.lab_status)}</span><button class="btn" id="usLabRun"${d.lab_running?" disabled":""}>Run the US lab now</button></div>`;
+ if(!L||!L.tests||!L.tests.length){o.innerHTML=h+`<p class="hint">${esc(L&&L.note||"No report yet. Every 3 hours the US lab replays the recorded rounds on Polymarket US's real order book, trying each way of trading below. The first run is 10 minutes after an update.")}</p>`;usLabBind();return}
+ h+=`<p class="hint">Made ${esc(new Date(L.generated*1000).toLocaleString())}. ${L.rounds} rounds (${L.hours} hours) with Polymarket US prices.</p>`;
+ const B=L.best,bt=B&&L.tests.find(x=>x.label===B.label);
+ if(bt)h+=`<div class="best"><b>Best so far: ${esc(B.label)}</b><p class="hint" style="margin:4px 0 8px">${usd(bt.pnl)} over ${bt.n} trades: ${usd(bt.older.pnl)} in the older half, ${usd(bt.newer.pnl)} in the newer half.`
+  +(L.best_if_fills_easier?` If resting orders filled as soon as the price touched them: ${usd(L.best_if_fills_easier.pnl)}.`:"")+`</p><button class="btn pri" id="usUseBest">Test it on the US paper account</button></div>`;
+ else h+='<p class="hint"><b>No way of trading made money in both the older and the newer half yet.</b> The US paper account keeps its current settings.</p>';
+ const fl=v=>{const b=v.maker_buys||{},p=[];if(b.posted)p.push(`resting buys filled ${b.filled} of ${b.posted}`);if(v.maker_sells)p.push(`resting sells filled ${v.maker_sells}`);return p.length?" "+p.join(", ").replace(/^./,c=>c.toUpperCase())+".":""};
+ h+=`<h4>Each way of trading, replayed with Polymarket US's prices and fees (most profit first)</h4><div class="usl">`+[...L.tests].sort((a,b)=>b.pnl-a.pnl).map(v=>`<div${B&&v.label===B.label?' class="hi"':""}><span class="a">${esc(v.label)}</span><b class="r ${cls(v.pnl)}">${usd(v.pnl)}</b><small>${v.n} trades, ${v.win_rate}% won, ${plain(v.fees)} fees. Older half ${usd(v.older.pnl)}, newer half ${usd(v.newer.pnl)}.${fl(v)}</small></div>`).join("")+`</div>`;
+ o.innerHTML=h+`<p class="hint">${esc(L.note||"")}</p>`;usLabBind()}
+function usLabBind(){const r=$("usLabRun");
+ if(r)r.onclick=async()=>{r.disabled=true;try{const x=await post("/us/lab/run");toast(x.status==="started"?"US lab started. Results in about a minute.":(x.note||"Already running."));USLABK="";usLoad()}catch(e){toast(e.message,true);r.disabled=false}};
+ const u=$("usUseBest");if(u)u.onclick=async()=>{if(!confirm("Switch the US paper account to the lab's best way of trading and start a fresh count?"))return;
+  try{const d=await post("/us/settings",{use_lab_best:true,reset:true});usFill(d);usRender(d);toast("Testing the lab's best on the US paper account")}catch(e){toast(e.message,true)}}}
+async function usLoad(force){if(!(ME&&ME.role==="owner"))return;const n=++USN;
+ try{const d=await api("/us");if(n!==USN)return;if(force||!USDIRTY&&!$("usSet").contains(document.activeElement))usFill(d);usRender(d)}
+ catch(e){if(n===USN&&!US)$("usNow").innerHTML='<p class="hint">Could not load Polymarket US: '+esc(e.message)+'</p>'}}
+["usDecide","usEntry","usTpBy"].forEach(id=>document.querySelectorAll("#"+id+" button").forEach(b=>b.onclick=()=>{usSeg(id,b.dataset.v);USDIRTY=true;usTaker()}));
+$("usSet").addEventListener("input",()=>{USDIRTY=true});
+$("usSave").onclick=()=>usSave(false);$("usSaveNew").onclick=()=>usSave(true);$("usUndo").onclick=()=>{if(US){usFill(US);toast("Changes undone")}};
+$("usOn").onclick=async()=>{if(!US)return;const b=$("usOn");b.disabled=true;
+ try{const d=await post("/us/settings",{enabled:!US.enabled});usRender(d);toast(d.enabled?"US paper account on":"US paper account paused")}catch(e){toast(e.message,true)}b.disabled=false};
+$("tabUS").addEventListener("click",()=>usLoad(true));
+setInterval(()=>{if(usOpen())usLoad()},2500);
+document.addEventListener("visibilitychange",()=>{if(usOpen())usLoad()});
 $("tabUsr").addEventListener("click",loadUsers);$("usrReload").onclick=loadUsers;
 (function(){const apply=t=>{document.documentElement.dataset.theme=t==="vice"?"vice":"";document.querySelector("meta[name=theme-color]").content=t==="vice"?"#2d0b4e":"#0b1018";
   const v=t==="vice";Object.assign(CL,v?{up:"#2ef2d0",dn:"#ff3d9a",am:"#ffb86b",sk:"#8ab0ff",mu:"#bb9fe0",tx:"#fff1fb",bg:"#12061f"}:{up:"#3ddc97",dn:"#ff6b6b",am:"#f2b84b",sk:"#6aa8ff",mu:"#8b97ab",tx:"#e8e6df",bg:"#0b1018"})};
@@ -1082,6 +1211,7 @@ const TP={
 "[data-t=str]":"Winning and losing streaks.",
 "[data-t=brn]":"What Terry and Winston are thinking, live.",
 "[data-t=log]":"Technical log, data download, live-trading check and the Lab report.",
+"[data-t=us]":"Owner only: a second paper account that trades on Polymarket US's real prices and fees, with resting orders, plus the US lab that tests ways of trading there.",
 "[data-t=usr]":"Owner only: everyone who signed up, and the community report.",
 "#svPre":"Save all your current settings under a name, so you can switch back to them later.",
 "#pause":"Stop Winston from opening new trades. A trade that is already open is still sold normally.",

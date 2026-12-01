@@ -54,6 +54,7 @@ from pydantic import BaseModel, create_model
 
 import accounts as acc_mod
 import autopsy as A
+import uslab
 import strategy as strat
 
 try:  # live SDK is optional until you flip the switch
@@ -2256,6 +2257,11 @@ async def tick_shared():
         del st["odds_hist"][:-900]
     if st["round_mom"] is None and elapsed >= 45 and abs(move) >= cfg["min_btc_move"] and not st["partial"]:
         st["round_mom"] = "UP" if move > 0 else "DOWN"  # the owner's Winston lean at 45s, scored at the round end
+    if new_second:
+        try:
+            usp_tick(q, elapsed, ws)
+        except Exception as e:  # noqa: BLE001  (the US paper account must never stop the engine)
+            print(f"US paper error: {describe_exc(e)[:300]}", flush=True)
     return q, elapsed, move, ws
 
 
@@ -3228,6 +3234,183 @@ async def us_audit_task() -> None:
         print(f"USAUDIT failed: {describe_exc(e)[:300]}", flush=True)
 
 
+# ============================================================ US PAPER ==
+# The owner's second paper account: the same signals, traded on Polymarket US by its own rules (real fees, resting
+# orders that only fill when the price trades through them, the US start price). One engine, uslab.USPaper, runs
+# both this account (live, every second) and the US lab (on recorded rounds), so the two can't disagree.
+USP_FILE = DATA_DIR / "us_paper.json"
+USP_OVR = ("rev_exit_pct", "take_profit", "stop_loss", "min_entry_price", "max_entry_price", "hold_to_settle_price",
+           "max_tp_price")
+USP_DEFAULT_V = {"tp": "maker", "cfg": {"rev_exit_pct": 0.0}}  # resting sell at the target, no quick exit (Dec 1 data)
+USP: Dict[str, Any] = {"enabled": True, "v": dict(USP_DEFAULT_V), "stake": None, "eng": None, "ws": None,
+                       "last_t": None, "saved_n": 0, "started": None}
+USLAB: Dict[str, Any] = {"running": False, "status": "not run yet"}
+USLAB_FILE = DATA_DIR / "us_lab_report.json"
+
+
+def usp_clean_v(raw: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
+    """Validated US trading style (unknown keys and out-of-range values are ignored)."""
+    v = {**uslab.DEFAULT_V, **{k: val for k, val in base.items() if k != "cfg"}, "cfg": dict(base.get("cfg") or {})}
+    if raw.get("decide") in ("main", "us"):
+        v["decide"] = raw["decide"]
+    if raw.get("entry") in ("taker", "maker"):
+        v["entry"] = raw["entry"]
+    if raw.get("tp") in ("taker", "maker", "none"):
+        v["tp"] = raw["tp"]
+    for k, lo, hi in (("maker_wait", 2, 120), ("improve", 0.0, 0.05), ("max_gap", 0.0, 0.5)):
+        if isinstance(raw.get(k), (int, float)):
+            v[k] = max(lo, min(hi, raw[k]))
+    if isinstance(raw.get("strict"), bool):
+        v["strict"] = raw["strict"]
+    for k, val in (raw.get("cfg") or {}).items():
+        if k in USP_OVR and isinstance(val, (int, float)):
+            lo, hi = RANGES.get(k, (0.0, 1.5))
+            v["cfg"][k] = max(lo, min(hi, float(val)))
+        elif k in USP_OVR and val is None:
+            v["cfg"].pop(k, None)
+    return v
+
+
+def usp_load() -> None:
+    try:
+        d = json.loads(USP_FILE.read_text())
+    except Exception:  # noqa: BLE001
+        return
+    USP["enabled"] = bool(d.get("enabled", True))
+    USP["v"] = usp_clean_v(d.get("v") or {}, USP_DEFAULT_V) if d.get("v") else dict(USP_DEFAULT_V)
+    USP["stake"] = d.get("stake")
+    USP["started"] = d.get("started")
+    eng = uslab.USPaper({**cfg}, USP["v"], USP["stake"])
+    eng.trades = list(d.get("trades") or [])[-1000:]
+    eng.load(d.get("engine") or {})
+    USP["eng"], USP["saved_n"] = eng, len(eng.trades)
+
+
+def usp_save() -> None:
+    eng = USP["eng"]
+    try:
+        payload = {"enabled": USP["enabled"], "v": USP["v"], "stake": USP["stake"], "started": USP["started"],
+                   "trades": eng.trades[-1000:] if eng else [], "engine": eng.dump() if eng else {}}
+        tmp = USP_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, default=str))
+        tmp.replace(USP_FILE)
+        USP["saved_n"] = len(eng.trades) if eng else 0
+    except Exception as e:  # noqa: BLE001
+        print(f"US paper: could not save ({e})", flush=True)
+
+
+def usp_outcome(ws: int) -> Optional[bool]:
+    """Did Up win this round on Polymarket US? Its rule: the average of the last minute vs the average of the minute
+    before the round (estimated from the recorded Coinbase price)."""
+    T = st["us_T"].get(ws)
+    pts = [p for t, p in st["history"] if ws + WINDOW - 60 <= t < ws + WINDOW]
+    if not T or len(pts) < 30:
+        return None
+    return sum(pts) / len(pts) >= T
+
+
+def usp_tick(q: Dict[str, Any], elapsed: float, ws: int) -> None:
+    """Once a second, as the owner: feed the US paper account this second's prices."""
+    if not USP["enabled"] or not (POLY_SDK and os.environ.get("POLYMARKET_KEY_ID")):
+        return
+    if USP["eng"] is None:
+        USP["eng"] = uslab.USPaper({**cfg}, USP["v"], USP["stake"])
+        USP["started"] = USP["started"] or int(time.time())
+    eng = USP["eng"]
+    if USP["ws"] != ws:
+        if USP["ws"] is not None:
+            eng.end_round(usp_outcome(USP["ws"]))
+        eng.set_cfg({**cfg}, USP["v"], USP["stake"])  # follow the owner's current settings, round by round
+        eng.new_round(ws, st["window_open"], st["us_T"].get(ws))
+        USP["ws"] = ws
+        usp_save()
+    eng.target = st["window_open"]  # Terry's price-to-beat can replace the feed's open a few seconds in
+    if eng.usT is None:
+        eng.usT = st["us_T"].get(ws)
+    t = int(elapsed)
+    if USP["last_t"] == (ws, t) or not 0 <= t < WINDOW:
+        return
+    USP["last_t"] = (ws, t)
+    u = us_now_fresh(ws)
+    real = q.get("source") != "estimated"
+    row = {"btc": btc_adj(), "raw": st["btc"], "up": q.get("up"), "down": q.get("down"),
+           "ub": q.get("up_bid") if real else None, "ua": q.get("up_ask") if real else None,
+           "db": q.get("down_bid") if real else None, "da": q.get("down_ask") if real else None,
+           "usb": u["ub"] if u else None, "usa": u["ua"] if u else None}
+    eng.step(t, row)
+    for e in eng.events:
+        add_log(f"[US PAPER] {e}")
+    eng.events.clear()
+    if len(eng.trades) != USP["saved_n"]:
+        usp_save()
+
+
+def usp_totals(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return {"n": len(rows), "pnl": round(sum(t["pnl"] for t in rows), 2), "fees": round(sum(t["fee"] for t in rows), 2),
+            "wins": sum(t["pnl"] > 0 for t in rows),
+            "maker_in": sum(1 for t in rows if t.get("maker_in")), "maker_out": sum(1 for t in rows if t.get("maker_out"))}
+
+
+def usp_view() -> Dict[str, Any]:
+    eng = USP["eng"]
+    trades = eng.trades if eng else []
+    today = datetime.now(TZ).date()
+    tday = [t for t in trades if datetime.fromtimestamp(t.get("closed_at") or t["ws"], TZ).date() == today]
+    ws = st["window_start"]
+    u = us_now_fresh(ws, 5)
+    q = st["last_quote"] or {}
+    pos = dict(eng.pos) if eng and eng.pos else None
+    if pos and u:
+        b = u["ub"] if pos["side"] == "UP" else round(1 - u["ua"], 4)
+        pos["now_bid"] = b
+        pos["value"] = round(pos["shares"] * b, 2)
+        pos["unrealized"] = round(pos["shares"] * (b - pos["entry"]) - pos["fee_in"] - uslab.fee(pos["shares"], b), 2)
+    stats = dict(eng.stats) if eng else {}
+    try:
+        lab = json.loads(USLAB_FILE.read_text())
+    except Exception:  # noqa: BLE001
+        lab = None
+    usT, tgt = st["us_T"].get(ws), st["window_open"]
+    return {
+        "enabled": USP["enabled"], "v": USP["v"], "stake": USP["stake"] or cfg["stake_usd"], "started": USP["started"],
+        "position": pos, "pending": eng.pend if eng else None,
+        "today": usp_totals(tday), "all": usp_totals(trades), "recent": list(reversed(trades[-40:])),
+        "stats": stats, "base": {k: cfg[k] for k in USP_OVR if k in cfg},
+        "now": {"us_up_bid": u["ub"] if u else None, "us_up_ask": u["ua"] if u else None,
+                "main_up_bid": q.get("up_bid"), "main_up_ask": q.get("up_ask"),
+                "stream": "live" if time.time() - st["us_ws_alive"] < 15 else "down",
+                "us_start": round(usT + st["basis"], 2) if usT else None, "main_start": tgt,
+                "btc": btc_adj(), "seconds_left": round(WINDOW - (time.time() - ws))},
+        "lab": lab, "lab_running": USLAB["running"], "lab_status": USLAB["status"],
+    }
+
+
+async def run_us_lab() -> None:
+    if USLAB["running"] or st["lab_running"] or FIX["running"]:
+        return
+    USLAB["running"], USLAB["status"] = True, "running"
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        async with as_user(OWNER):
+            inp = {"config": {**cfg, "live_trading": False}, "presets": PRESET_LIST + st["my_presets"]}
+        (DATA_DIR / "lab_input.json").write_text(json.dumps(inp, default=str))
+        rc = await run_lab_process("--us")
+        USLAB["status"] = f"finished {datetime.now(TZ).strftime('%b %d %H:%M')}" + ("" if rc == 0 else f" (error {rc})")
+    except Exception as e:  # noqa: BLE001
+        USLAB["status"] = f"failed: {e}"
+    finally:
+        USLAB["running"] = False
+
+
+async def us_lab_task() -> None:
+    """The US lab every 3 hours (its data grows every round), starting 10 minutes after boot."""
+    await asyncio.sleep(float(os.environ.get("USLAB_START_DELAY_SEC", "600")))
+    while True:
+        if POLY_SDK and os.environ.get("POLYMARKET_KEY_ID"):
+            await run_us_lab()
+        await asyncio.sleep(3 * 3600)
+
+
 async def engine() -> None:
     """Event-driven: wakes on every price / order-book update, with a 250ms heartbeat for timers."""
     log_shared(f"{BOT_NAME}'s 24/7 engine started (paper mode).")
@@ -3253,6 +3436,7 @@ async def lifespan(_app: FastAPI):
     st["ctx_lock"] = asyncio.Lock()
     load_state()
     load_shared()
+    usp_load()
     for u in ACC.users():
         load_user(u["id"])
     if ACC.users():
@@ -3265,7 +3449,7 @@ async def lifespan(_app: FastAPI):
               f"*** Set ADMIN_TOKEN in your environment to keep it (required for live trading).\n", flush=True)
     tasks = [asyncio.create_task(f()) for f in
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
-              lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task)]
+              lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task, us_lab_task)]
     try:
         yield
     finally:
@@ -3916,6 +4100,71 @@ async def set_prefs(body: Prefs, x_admin_token: str = Header(default="")):
     st["prefs"] = clean_prefs(dump(body), st["prefs"])
     save_state()
     return {"prefs": st["prefs"]}
+
+
+class USPSettings(BaseModel):
+    enabled: Optional[bool] = None
+    decide: Optional[str] = None
+    entry: Optional[str] = None
+    tp: Optional[str] = None
+    maker_wait: Optional[float] = None
+    improve: Optional[float] = None
+    max_gap: Optional[float] = None
+    strict: Optional[bool] = None
+    cfg: Optional[Dict[str, Optional[float]]] = None
+    stake: Optional[float] = None
+    use_lab_best: Optional[bool] = None
+    reset: Optional[bool] = None
+
+
+@app.get("/us")
+async def us_view(x_admin_token: str = Header(default="")):
+    """Owner only: the Polymarket US section (US paper account, live US vs main prices, US lab report)."""
+    require_auth(x_admin_token)
+    async with as_user(OWNER):  # the owner's settings, never someone else's mid-swap
+        return json.loads(json.dumps(usp_view(), default=str))
+
+
+@app.post("/us/settings")
+async def us_settings(body: USPSettings, x_admin_token: str = Header(default="")):
+    require_auth(x_admin_token)
+    async with as_user(OWNER):
+        return usp_apply({k: v for k, v in dump(body).items() if v is not None})
+
+
+def usp_apply(raw: Dict[str, Any]) -> Dict[str, Any]:
+    if raw.get("use_lab_best"):
+        try:
+            best = (json.loads(USLAB_FILE.read_text()).get("best") or {}).get("v")
+        except Exception:  # noqa: BLE001
+            best = None
+        if not best:
+            raise HTTPException(status_code=400, detail="The US lab has no best setup yet.")
+        USP["v"] = usp_clean_v(best, uslab.DEFAULT_V)
+    else:
+        USP["v"] = usp_clean_v(raw, USP["v"])
+    if "enabled" in raw:
+        USP["enabled"] = bool(raw["enabled"])
+    if raw.get("stake"):
+        USP["stake"] = max(1.0, min(5000.0, float(raw["stake"])))
+    if raw.get("reset"):
+        USP["eng"], USP["ws"], USP["started"] = None, None, int(time.time())
+        add_log("[US PAPER] Results reset: starting a fresh test with these settings.")
+    elif USP["eng"]:
+        USP["eng"].set_cfg({**cfg}, USP["v"], USP["stake"])
+    usp_save()
+    add_log(f"[US PAPER] Settings: {json.dumps(USP['v'])} stake ${USP['stake'] or cfg['stake_usd']:.0f}"
+            f"{'' if USP['enabled'] else ' (paused)'}")
+    return json.loads(json.dumps(usp_view(), default=str))
+
+
+@app.post("/us/lab/run")
+async def us_lab_run(x_admin_token: str = Header(default="")):
+    require_auth(x_admin_token)
+    if USLAB["running"] or st["lab_running"] or FIX["running"]:
+        return {"status": "busy", "note": "A lab run is already going. Try again in a few minutes."}
+    asyncio.create_task(run_us_lab())
+    return {"status": "started"}
 
 
 @app.post("/cashout")

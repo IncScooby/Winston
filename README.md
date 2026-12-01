@@ -11,6 +11,10 @@ A 24/7 scalping desk for Polymarket's 5-minute Bitcoin Up/Down rounds. Runs on R
 - `autopsy.py` - what happened in one trade: tap a trade dot on the chart for its story (why it bought, what BTC
   and the odds did, why it sold, what other selling rules would have done). "Test a fix for moments like this" runs
   `lab.py DATA_DIR --fix <account>` and only offers a change that helps trades like it AND wins on all recorded rounds.
+- `uslab.py` - Polymarket US's own trading rules (taker fees, resting orders that fill only when the price trades
+  through them, its start price) in one engine. It runs the owner's US paper account live, every second, and the US lab
+  (`lab.py DATA_DIR --us`, every 3 hours), which replays recorded US order books with different ways of trading.
+  Both show in the Polymarket US tab (owner, Pro view).
 - `index.html` - the dashboard. Simple view (new accounts) or Pro view (everything); the ? button explains anything
   you tap in plain English.
 
