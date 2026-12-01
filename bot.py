@@ -82,11 +82,9 @@ LIVE_TIF = os.environ.get("LIVE_TIF", "TIME_IN_FORCE_IMMEDIATE_OR_CANCEL")  # fi
 LIVE_MAX_GAP = float(os.environ.get("LIVE_MAX_PRICE_GAP", "0.04"))  # max pts the US price may be worse than the signal
 LIVE_SYNC = os.environ.get("LIVE_SYNC", "1").strip() not in ("0", "false", "no")
 LIVE_FILL_WAIT = float(os.environ.get("LIVE_FILL_WAIT_SEC", "2.5"))
-# Live trading stays locked until order handling on Polymarket US is verified: the first live trade (Nov 30) sold
-# its Down contracts with an order that left an Up position open instead. Set LIVE_UNLOCK=1 only after the fix.
-LIVE_LOCK = "" if os.environ.get("LIVE_UNLOCK") == "1" else (
-    "Live trading is locked while Winston's Polymarket US orders are being fixed. The first live sell left an Up "
-    "position open instead of closing the Down one.")
+# Emergency lock: set LIVE_LOCK=1 in Railway to refuse GO LIVE for everyone (used Nov 30 while the Polymarket US
+# order handling was fixed; unlocked for the owner's next $1 test after the fix).
+LIVE_LOCK = "Live trading is locked by the owner (LIVE_LOCK=1)." if os.environ.get("LIVE_LOCK") == "1" else ""
 PM_WS_URL = os.environ.get("PM_WS_URL", "wss://ws-subscriptions-clob.polymarket.com/ws/market")
 # Max age (s) before the next price source down the list is used.
 FRESH_PM_LINK, FRESH_CLOB, FRESH_TERRY, FRESH_GAMMA = 15.0, 6.0, 8.0, 15.0
