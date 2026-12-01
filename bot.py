@@ -418,6 +418,7 @@ st: Dict[str, Any] = {
     "us_watch": {}, "usq": {},  # US markets with an open live trade -> their best bid/ask (Up terms), polled
     "us_now": None, "us_T": {},  # this round on Polymarket US (Up bid/ask, polled ~1/s) + its estimated start price
     "us_rec": {},  # per round: seconds recorded with a Polymarket US price, and the first such second
+    "us_book": {}, "us_ws_alive": 0.0,  # Polymarket US order books pushed over its WebSocket (slug -> best bid/ask)
 }
 
 
@@ -1386,10 +1387,21 @@ def _book_top(d: Any):
     return (max(bids) if bids else None), (min(asks) if asks else None)
 
 
+def us_ws_top(slug: str):
+    """Best bid / ask from the live WebSocket book, if the stream is up and has this market."""
+    b = st["us_book"].get(slug)
+    if b and time.time() - st["us_ws_alive"] < 15 and (b["bid"] is not None or b["ask"] is not None):
+        return b["bid"], b["ask"]
+    return None
+
+
 def us_bbo(slug: str):
-    """Best bid / ask of the market's LONG contract on the US exchange. The quick 'bbo' lookup answers "not found"
-    for about half the rounds even while they're open and trading (seen Nov 30), so those rounds use the full
-    order book instead."""
+    """Best bid / ask of the market's LONG contract on the US exchange: the live WebSocket book when it has the
+    market, else the quick 'bbo' lookup, else the full order book (bbo answers "not found" for many rounds even
+    while they're open and trading, seen Nov 30)."""
+    top = us_ws_top(slug)
+    if top is not None:
+        return top
     if slug not in US_BOOK_ONLY:
         try:
             d = to_plain(market_client().markets.bbo(slug))
@@ -3042,10 +3054,99 @@ def _activity_line(a: Dict[str, Any]) -> str:
     return f"{a.get('type')} " + _jline({k: v for k, v in a.items() if k != "type"}, 700)
 
 
+async def us_ws_task() -> None:
+    """Polymarket US's market-data WebSocket: subscribe to this round's and the next round's order book, so US prices
+    arrive the moment they change, from the first second of a round (REST lookups only work ~1 minute in).
+    Read-only. Falls back silently to REST lookups whenever the stream is down."""
+    await asyncio.sleep(15)
+    if not (POLY_SDK and os.environ.get("POLYMARKET_KEY_ID") and os.environ.get("POLYMARKET_SECRET_KEY")):
+        return
+    delay = 5
+    while True:
+        mws, closed, tries, shown = None, asyncio.Event(), {}, set()
+
+        def touch(*_a: Any) -> None:
+            st["us_ws_alive"] = time.time()
+
+        def on_md(d: Any) -> None:
+            touch()
+            try:
+                d = to_plain(d)
+                md = d.get("marketData", d) if isinstance(d, dict) else {}
+                slug = md.get("marketSlug") or md.get("slug")
+                if not slug:
+                    return
+                bid, ask = _book_top(d)
+                st["us_book"][slug] = {"bid": bid, "ask": ask, "ts": time.time()}
+                if slug not in shown:
+                    shown.add(slug)
+                    m = re.search(r"(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})z$", slug)
+                    into = ""
+                    if m:
+                        start = datetime(*map(int, m.groups()), tzinfo=timezone.utc).timestamp()
+                        into = f" ({time.time() - start:+.0f}s from the round's start)"
+                    print(f"USWS first book for {slug}{into}: bid {bid} ask {ask} | "
+                          + json.dumps(d, default=str)[:400], flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"USWS bad message: {e}", flush=True)
+
+        try:
+            mws = market_client().ws.markets()
+            mws.on("market_data", on_md)
+            mws.on("heartbeat", touch)
+            mws.on("error", lambda e: print(f"USWS error: {str(e)[:240]}", flush=True))
+            mws.on("close", lambda *a: closed.set())
+            await mws.connect()
+            touch()
+            print("USWS connected", flush=True)
+            delay = 5
+            while not closed.is_set():
+                now = time.time()
+                ws = window_of(now)
+                for w in (ws, ws + WINDOW):
+                    slug = "cpc-" + us_event_slug(w)
+                    n, last = tries.get(slug, (0, 0.0))
+                    # subscribe ahead of the round, again just after it starts, and once more a little later
+                    due = n == 0 or (n == 1 and now >= w + 1) or (n == 2 and now >= w + 8)
+                    if due and n < 3 and now - last >= 1:
+                        try:
+                            await mws.subscribe(f"md-{w}-{n}", "SUBSCRIPTION_TYPE_MARKET_DATA", [slug])
+                        except Exception as e:  # noqa: BLE001
+                            print(f"USWS subscribe {slug} failed: {str(e)[:160]}", flush=True)
+                        tries[slug] = (n + 1, now)
+                keep = {"cpc-" + us_event_slug(w) for w in (ws - WINDOW, ws, ws + WINDOW)}
+                for k in [k for k in st["us_book"] if k not in keep]:
+                    st["us_book"].pop(k, None)
+                for k in [k for k in tries if k not in keep]:
+                    tries.pop(k, None)
+                if now - st["us_ws_alive"] > 60:
+                    print("USWS quiet for 60s, reconnecting", flush=True)
+                    break
+                await asyncio.sleep(0.5)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            print(f"USWS failed: {describe_exc(e)[:300]}", flush=True)
+            delay = min(120, delay * 2)
+        finally:
+            if mws is not None:
+                try:
+                    await mws.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        await asyncio.sleep(delay)
+
+
 async def poll_us_now() -> None:
     """Shadow mode: this round's Polymarket US price (Up bid/ask), about once a second, for the recording and for
     pricing every paper trade on the US exchange too. Read-only."""
     ws = window_of(time.time())
+    slug0 = "cpc-" + us_event_slug(ws)
+    top = us_ws_top(slug0)
+    if top is not None and top[0] is not None and top[1] is not None and st["us_long_is"] == "UP":
+        # the stream has this round from its first second (LONG = Up on this exchange, learned and remembered)
+        st["us_now"] = {"ws": ws, "slug": slug0, "ub": top[0], "ua": top[1], "ts": time.time(), "via": "stream"}
+        return
     if time.time() - ws < 2:
         return
     route = st["us_routes"].get(ws)
@@ -3163,7 +3264,7 @@ async def lifespan(_app: FastAPI):
               f"*** Set ADMIN_TOKEN in your environment to keep it (required for live trading).\n", flush=True)
     tasks = [asyncio.create_task(f()) for f in
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
-              lab_task, us_scan_task, us_audit_task, us_live_task)]
+              lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task)]
     try:
         yield
     finally:
