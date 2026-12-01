@@ -31,13 +31,15 @@ US_FEE = 0.11
 
 # How to trade Polymarket US. Every key is something the US paper account and the lab can change.
 DEFAULT_V: Dict[str, Any] = {
-    "decide": "main",     # "main": decide on the main Polymarket feed (like paper Winston), "us": on Polymarket US itself
+    "decide": "main",     # "main": buy when main Winston buys (the same second), "us": Winston's rules on US prices
     "entry": "taker",     # "taker": buy at the ask now (pays the fee), "maker": rest a buy at the bid (free, may not fill)
     "maker_wait": 10,     # seconds a resting buy waits before it's cancelled
     "improve": 0.0,       # rest the buy this much above the best bid (still below the ask)
     "tp": "taker",        # "taker": sell at the bid when the target is reached, "maker": rest a sell AT the target (free),
                           # "none": no target at all (sell only on the stop/time rules, or hold to the end)
     "max_gap": 0.0,       # skip when the US price is more than this far from the main feed (0 = off)
+    "exit_on": "us",      # "us": Winston's exit rules on the US book, "main": sell when main Winston sells
+                          # (only with decide "main"; a resting sell at the target can still fill first)
     "strict": True,       # resting orders fill only when the price trades a cent through them
     "cfg": {},            # strategy settings changed for Polymarket US (take_profit, stop_loss, rev_exit_pct, ...)
 }
@@ -147,8 +149,19 @@ class USPaper:
             del self.outcomes[:-10]
 
     # ----------------------------------------------------------------- step ----
-    def step(self, t: int, r: Optional[Dict[str, Any]]) -> None:
-        """One second: r = {btc (vs the main target), raw (Coinbase), main quote fields, usb/usa (US Up bid/ask)}."""
+    def _fee(self, c: float, p: float) -> float:
+        return 0.0 if self.v.get("venue") == "main" else fee(c, p)
+
+    def quotes(self, r: Optional[Dict[str, Any]]):
+        qm = main_quote(r)
+        qu = qm if self.v.get("venue") == "main" else us_quote(r)  # venue "main": the lab's sanity check
+        return qm, qu
+
+    def step(self, t: int, r: Optional[Dict[str, Any]], buy: Optional[str] = None,
+             sell: Optional[str] = None) -> None:
+        """One second: r = {btc (vs the main target), raw (Coinbase), main quote fields, usb/usa (US Up bid/ask)}.
+        buy / sell: main Winston bought that side / sold (with its reason) this second (the lab's recorded trades;
+        the live account gets them the moment they happen through follow_buy / follow_sell instead)."""
         if r is None or self.ws is None:
             return
         x = r["btc"]
@@ -157,7 +170,7 @@ class USPaper:
             del self.rets[:-120]
         self.prices.append(x)
         self.raws.append(r.get("raw") or x)
-        qm, qu = main_quote(r), us_quote(r)
+        qm, qu = self.quotes(r)
         if qu:
             self.last_qu = qu
         decide_us = self.v["decide"] == "us"
@@ -168,15 +181,53 @@ class USPaper:
             move = (x - self.target) / self.target * 100
         now = self.ws + t
         self.since_exit += 1
+        acted = False
+        if sell:
+            acted = self.follow_sell(t, sell, qu)
+        if buy:
+            self.follow_buy(t, buy, qm, qu)
+            acted = True
+        if acted:
+            return
         if self.pend:
             self._pending(t, now, qu)
         elif self.pos:
             self._manage(t, now, qu, move)
-        else:
+        elif decide_us:
             self._maybe_enter(t, now, qm, qu, move)
 
+    # ------------------------------------------------------- following Winston ----
+    def follow_buy(self, t: int, side: str, qm, qu) -> None:
+        """Main Winston just bought `side`: do the same on Polymarket US, this second, in this account's style."""
+        if self.v["decide"] != "main" or self.sit_out:
+            return
+        if self.pos or self.pend:
+            self.stats["busy"] += 1  # still holding the last one on US (exit_on "us" can sell later than main)
+            return
+        self.stats["signals"] += 1
+        self._enter(t, self.ws + t, side, qm, qu, None, None)
+
+    def follow_sell(self, t: int, why: str, qu) -> bool:
+        """Main Winston just sold. A resting buy that hasn't filled is cancelled; with exit_on "main" the US
+        position is sold now (at the bid), unless its resting sell already filled."""
+        if self.v["decide"] != "main":
+            return False
+        if self.pend:
+            self.stats["maker_entry_missed"] += 1
+            self.events.append(f"resting buy {self.pend['side']} at {self.pend['px']:.2f} cancelled: Winston already sold")
+            self.pend = None
+            return True
+        if self.pos and self.v["exit_on"] == "main":
+            if qu is None:
+                self.pos["sell_asap"] = why  # no US price this second: sell on the next one that has one
+                return True
+            self._close(qu[self.pos["side"].lower() + "_bid"], f"sold with Winston ({why})", t, taker=True)
+            return True
+        return False
+
     def _maybe_enter(self, t: int, now: float, qm, qu, move: float) -> None:
-        cfg, decide_us = self.cfg, self.v["decide"] == "us"
+        """decide = "us": Winston's entry rules on Polymarket US's own prices and start price."""
+        cfg = self.cfg
         left = WINDOW - t
         lean = "UP" if move >= cfg["min_btc_move"] else "DOWN" if move <= -cfg["min_btc_move"] else None
         if self.side_since["side"] != lean:
@@ -186,16 +237,15 @@ class USPaper:
             return
         if self.pause_until and now >= self.pause_until:
             self.pause_until, self.loss_streak = 0.0, 0
-        q = qu if decide_us else qm
+        q = qu
         if q is None:
             return
         sig = S.momentum_signal(cfg, move, left, EST_VOL)
         k = int(cfg["knife_window_sec"])
         prev = self.hist[-1 - k] if len(self.hist) > k else None
         drop = {s: ((prev[s.lower()] - q[s.lower()]) if prev else 0.0) for s in ("UP", "DOWN")}
-        prices = self.raws if decide_us else self.prices
-        ctx = {"elapsed": t, "move": move, "signal": sig, "quote": q, "prices": prices[-150:],
-               "target": self.usT if decide_us else self.target, "rets": self.rets, "recent_outcomes": self.outcomes[-5:],
+        ctx = {"elapsed": t, "move": move, "signal": sig, "quote": q, "prices": self.raws[-150:],
+               "target": self.usT, "rets": self.rets, "recent_outcomes": self.outcomes[-5:],
                "side_held": (t - self.side_since["t"]) if self.side_since["side"] == sig["side"] and sig["side"] else 0.0,
                "odds_drop": drop, "n_trades": self.n_tr, "n_losses": self.n_loss, "last_exit_loss": self.last_exit_loss,
                "since_exit": self.since_exit, "side_blocked": self.blocked, "position": False, "paused": False,
@@ -204,19 +254,22 @@ class USPaper:
         side, p, edge, G, _ = S.evaluate_entry(cfg, ctx)
         if any(not g["ok"] for g in G):
             return
+        self.n_tr += 1
+        self.stats["signals"] += 1
+        self._enter(t, now, side, qm, qu, p, edge)
+
+    def _enter(self, t: int, now: float, side: str, qm, qu, p, edge) -> None:
+        cfg = self.cfg
         if qu is None:
             self.stats["no_us_price"] += 1
             return
         ask, bid = qu[side.lower() + "_ask"], qu[side.lower() + "_bid"]
-        if self.v["max_gap"] and qm:
-            if abs(ask - S.fill_px(qm, side, "buy")) > self.v["max_gap"] + 1e-9:
-                self.stats["skipped_gap"] += 1
-                return
+        if self.v["max_gap"] and qm and abs(ask - S.fill_px(qm, side, "buy")) > self.v["max_gap"] + 1e-9:
+            self.stats["skipped_gap"] += 1
+            return
         if not (cfg["min_entry_price"] <= ask <= cfg["max_entry_price"]):
             self.stats["skipped_us_price"] += 1
             return
-        self.n_tr += 1
-        self.stats["signals"] += 1
         if self.v["entry"] == "maker":
             px = round(min(bid + self.v["improve"], ask - 0.01), 2)
             if px <= 0.01:
@@ -241,11 +294,11 @@ class USPaper:
             self.stats["maker_entry_missed"] += 1
             self.events.append(f"resting buy {pd['side']} at {pd['px']:.2f} not filled in {self.v['maker_wait']}s, cancelled")
 
-    def _open(self, side: str, px: float, t: int, now: float, p: float, edge: float, taker: bool) -> None:
+    def _open(self, side: str, px: float, t: int, now: float, p, edge, taker: bool) -> None:
         c = self.stake / px
         self.pos = {"side": side, "entry": round(px, 4), "shares": c, "stake": self.stake, "opened_at": now, "peak": px,
                     "inval_since": None, "t_in": t, "p": p, "edge": edge, "ws": self.ws,
-                    "fee_in": round(fee(c, px), 4) if taker else 0.0, "maker_in": not taker}
+                    "fee_in": round(self._fee(c, px), 4) if taker else 0.0, "maker_in": not taker}
         if self.v["tp"] == "maker":
             self.pos["tp_px"] = round(min(px + self.cfg["take_profit"], 0.99), 2)
         self.events.append(f"BUY {side} at {px:.2f} ({'resting order, no fee' if not taker else 'taking the ask'})"
@@ -256,10 +309,15 @@ class USPaper:
         if qu is None:  # can't see the US book this second
             return
         bid = qu[pos["side"].lower() + "_bid"]
+        if pos.get("sell_asap"):
+            self._close(bid, f"sold with Winston ({pos['sell_asap']})", t, taker=True)
+            return
         if pos.get("tp_px") and bid >= pos["tp_px"] + (0.01 if self.v["strict"] else 0.0) - 1e-9:
             self._close(pos["tp_px"], "take profit (resting sell)", t, taker=False)
             self.stats["maker_tp_filled"] += 1
             return
+        if self.v["decide"] == "main" and self.v["exit_on"] == "main":
+            return  # it sells when main Winston sells (or the resting sell fills first, or the round settles)
         recent = (self.raws if self.v["decide"] == "us" else self.prices)[-12:]
         reason, _ = S.exit_reason(self.ecfg, pos, qu, t, move, now, True, recent)
         if reason:
@@ -267,7 +325,7 @@ class USPaper:
 
     def _close(self, px: float, reason: str, t: int, taker: bool) -> Dict[str, Any]:
         pos = self.pos
-        fee_out = fee(pos["shares"], px) if taker else 0.0
+        fee_out = self._fee(pos["shares"], px) if taker else 0.0
         pnl = pos["shares"] * (px - pos["entry"]) - pos["fee_in"] - fee_out
         tr = {"side": pos["side"], "entry": pos["entry"], "exit": round(px, 4), "pnl": round(pnl, 4),
               "fee": round(pos["fee_in"] + fee_out, 4), "stake": pos["stake"], "reason": reason, "t_in": pos["t_in"],
@@ -351,38 +409,69 @@ def load_us_windows(paths: List[Path], min_us: int = 150) -> List[Dict[str, Any]
     return wins
 
 
-def replay(wins: List[Dict[str, Any]], cfg: Dict[str, Any], v: Dict[str, Any]) -> USPaper:
+def load_follow(d: Path, wins: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
+    """Main Winston's real trades (the owner's, from desk_state.json) in the recorded rounds: the second it bought
+    each side and the second it sold (with its reason), so the lab buys and sells exactly when it did."""
+    try:
+        trades = json.loads((d / "desk_state.json").read_text()).get("trades", [])
+    except Exception:  # noqa: BLE001
+        trades = []
+    have = {W["ws"] for W in wins}
+    out: Dict[int, Dict[str, Any]] = {}
+    for tr in trades:
+        if tr.get("manual") or tr.get("mode") not in ("paper", "live") or not tr.get("opened_at"):
+            continue
+        ws = int(tr.get("window_start") or tr["opened_at"] // WINDOW * WINDOW)
+        if ws not in have:
+            continue
+        f = out.setdefault(ws, {"buy": {}, "sell": {}, "pnl": 0.0, "n": 0})
+        f["buy"][int(tr["opened_at"] - ws)] = tr["side"]
+        if tr.get("closed_at") and tr["closed_at"] - ws < WINDOW and not tr.get("settled"):
+            f["sell"][int(tr["closed_at"] - ws)] = str(tr.get("reason") or "sold")
+        f["pnl"] += float(tr.get("pnl") or 0.0)
+        f["n"] += 1
+    return out
+
+
+def replay(wins: List[Dict[str, Any]], cfg: Dict[str, Any], v: Dict[str, Any],
+           follow: Optional[Dict[int, Dict[str, Any]]] = None) -> USPaper:
     eng = USPaper(cfg, v)
     for W in wins:
         eng.new_round(W["ws"], W["target"], W["usT"])
+        f = (follow or {}).get(W["ws"]) or {"buy": {}, "sell": {}}
         for t in range(WINDOW):
-            eng.step(t, W["sec"][t])
+            eng.step(t, W["sec"][t], f["buy"].get(t), f["sell"].get(t))
         eng.end_round(W["up_won"])
     return eng
 
 
 # ------------------------------------------------------------------- lab ----
 NOQ = {"rev_exit_pct": 0.0}
+WITH = {"exit_on": "main"}
+CHECK = "Check: Winston's real trades replayed on the main market (no fees)"
 VARIANTS: List[tuple] = [
-    ("Like shadow mode: buy and sell instantly", {}),
-    ("Instant, no quick exit", {"cfg": NOQ}),
-    ("Resting sell at the target", {"tp": "maker"}),
-    ("Resting sell at the target, no quick exit", {"tp": "maker", "cfg": NOQ}),
-    ("Resting buy (10s) + resting sell, no quick exit", {"entry": "maker", "maker_wait": 10, "tp": "maker", "cfg": NOQ}),
-    ("Resting buy (25s) + resting sell, no quick exit", {"entry": "maker", "maker_wait": 25, "tp": "maker", "cfg": NOQ}),
-    ("Resting buy 1c above the bid + resting sell", {"entry": "maker", "improve": 0.01, "maker_wait": 10, "tp": "maker",
-                                                     "cfg": NOQ}),
-    ("Resting sell, target 15 pts, no quick exit", {"tp": "maker", "cfg": {**NOQ, "take_profit": 0.15}}),
-    ("Resting sell, target 6 pts, no quick exit", {"tp": "maker", "cfg": {**NOQ, "take_profit": 0.06}}),
-    ("Resting sell, stop 8 pts, no quick exit", {"tp": "maker", "cfg": {**NOQ, "stop_loss": 0.08}}),
-    ("Resting sell, only buy at 65%+", {"tp": "maker", "cfg": {**NOQ, "min_entry_price": 0.65}}),
-    ("No target: hold until the stop or late in the round, ride 85%+ to the end",
-     {"tp": "none", "cfg": {**NOQ, "hold_to_settle_price": 0.85}}),
-    ("Resting sell, skip when US is 4+ pts off the main feed", {"tp": "maker", "max_gap": 0.04, "cfg": NOQ}),
+    (CHECK, {"venue": "main", "exit_on": "main"}),
+    ("Like shadow mode: instant buy, sell when Winston sells", {**WITH}),
+    ("Instant buy, resting sell at the target, else sell with Winston", {**WITH, "tp": "maker"}),
+    ("Instant buy, resting sell, US exit rules, no quick exit", {"tp": "maker", "cfg": NOQ}),
+    ("Instant buy, resting sell, US exit rules", {"tp": "maker"}),
+    ("Instant buy and sell, US exit rules", {}),
+    ("Resting buy at the bid (10s), resting sell, else sell with Winston",
+     {**WITH, "entry": "maker", "maker_wait": 10, "tp": "maker"}),
+    ("Resting buy 1c above the bid (10s), resting sell, else sell with Winston",
+     {**WITH, "entry": "maker", "improve": 0.01, "maker_wait": 10, "tp": "maker"}),
+    ("Resting buy at the bid (25s), resting sell, else sell with Winston",
+     {**WITH, "entry": "maker", "maker_wait": 25, "tp": "maker"}),
+    ("Resting buy (10s), resting sell, US exit rules, no quick exit",
+     {"entry": "maker", "maker_wait": 10, "tp": "maker", "cfg": NOQ}),
+    ("Resting sell at 6 pts, else sell with Winston", {**WITH, "tp": "maker", "cfg": {"take_profit": 0.06}}),
+    ("Resting sell at 15 pts, else sell with Winston", {**WITH, "tp": "maker", "cfg": {"take_profit": 0.15}}),
+    ("Skip when US costs 2+ pts more, resting sell, else sell with Winston",
+     {**WITH, "tp": "maker", "max_gap": 0.02}),
+    ("Only buy at 65%+ on US, resting sell, else sell with Winston",
+     {**WITH, "tp": "maker", "cfg": {"min_entry_price": 0.65}}),
     ("Decide on Polymarket US itself, instant", {"decide": "us"}),
     ("Decide on Polymarket US itself, resting sell, no quick exit", {"decide": "us", "tp": "maker", "cfg": NOQ}),
-    ("Decide on Polymarket US, resting buy + resting sell", {"decide": "us", "entry": "maker", "maker_wait": 10,
-                                                             "tp": "maker", "cfg": NOQ}),
 ]
 
 
@@ -393,14 +482,21 @@ def summarize(eng: USPaper, wins: List[Dict[str, Any]]) -> Dict[str, Any]:
     def part(rows):
         return {"n": len(rows), "pnl": round(sum(t["pnl"] for t in rows), 2)}
     st = eng.stats
+    ex: Dict[str, Dict[str, Any]] = {}
+    for t in T:
+        k = t["reason"].split(" (")[0] if t["reason"].startswith("sold with Winston") else t["reason"]
+        e = ex.setdefault(k, {"n": 0, "pnl": 0.0})
+        e["n"] += 1
+        e["pnl"] = round(e["pnl"] + t["pnl"], 2)
     out = {"n": len(T), "pnl": round(sum(t["pnl"] for t in T), 2), "fees": round(sum(t["fee"] for t in T), 2),
            "win_rate": round(sum(t["pnl"] > 0 for t in T) / len(T) * 100, 1) if T else 0.0,
            "avg": round(sum(t["pnl"] for t in T) / len(T), 2) if T else 0.0,
            "older": part([t for t in T if t["ws"] < half]), "newer": part([t for t in T if t["ws"] >= half]),
-           "exits": dict(Counter(t["reason"] for t in T).most_common(6)),
+           "exits": dict(sorted(ex.items(), key=lambda kv: -kv[1]["n"])[:6]),
+           "avg_entry": round(sum(t["entry"] for t in T) / len(T), 3) if T else None,
            "maker_buys": {"posted": st["maker_entry_posted"], "filled": st["maker_entry_filled"]},
            "maker_sells": st["maker_tp_filled"], "no_us_price": st["no_us_price"],
-           "skipped": st["skipped_gap"] + st["skipped_us_price"]}
+           "skipped": st["skipped_gap"] + st["skipped_us_price"], "busy": st["busy"]}
     return out
 
 
@@ -413,26 +509,33 @@ def run(d: Path, cfg: Dict[str, Any], say=print) -> Dict[str, Any]:
         return rep
     rep["from"], rep["to"] = wins[0]["ws"], wins[-1]["ws"] + WINDOW
     rep["hours"] = round(len(wins) * WINDOW / 3600, 1)
-    say(f"USLAB {len(wins)} rounds with Polymarket US prices ({rep['hours']} h)")
+    follow = load_follow(d, wins)
+    real_n, real_pnl = sum(f["n"] for f in follow.values()), round(sum(f["pnl"] for f in follow.values()), 2)
+    rep["real"] = {"n": real_n, "pnl": real_pnl}
+    say(f"USLAB {len(wins)} rounds with Polymarket US prices ({rep['hours']} h); main Winston traded {real_n} times "
+        f"in them for ${real_pnl:+.2f} (paper)")
     for label, v in VARIANTS:
-        eng = replay(wins, cfg, v)
+        eng = replay(wins, cfg, v, follow)
         s = summarize(eng, wins)
-        rep["tests"].append({"label": label, "v": v, **s})
+        rep["tests"].append({"label": label, "v": v, **s, "check": label == CHECK})
         say(f"USLAB {label}: {s['n']} trades ${s['pnl']:+.2f} (fees ${s['fees']:.2f}, win {s['win_rate']}%, "
-            f"halves ${s['older']['pnl']:+.0f}/${s['newer']['pnl']:+.0f})"
+            f"halves ${s['older']['pnl']:+.0f}/${s['newer']['pnl']:+.0f}, avg buy {s['avg_entry']})"
             + (f" | resting buys filled {s['maker_buys']['filled']}/{s['maker_buys']['posted']}"
                if s['maker_buys']['posted'] else "")
-            + (f" | resting sells filled {s['maker_sells']}" if s["maker_sells"] else ""))
-    # the best: most money, positive in both halves, enough trades to mean something
-    ok = [x for x in rep["tests"] if x["n"] >= 20 and x["older"]["pnl"] > 0 and x["newer"]["pnl"] > 0]
+            + (f" | resting sells filled {s['maker_sells']}" if s["maker_sells"] else "")
+            + (f" | no US price {s['no_us_price']}, skipped {s['skipped']}" if s["no_us_price"] or s["skipped"] else "")
+            + " | " + ", ".join(f"{k} n{e['n']} ${e['pnl']:+.0f}" for k, e in s["exits"].items()))
+    # the best: most money, positive in both halves, enough trades to mean something (the check isn't tradable)
+    ok = [x for x in rep["tests"] if not x["check"] and x["n"] >= 20 and x["older"]["pnl"] > 0 and x["newer"]["pnl"] > 0]
     best = max(ok, key=lambda x: x["pnl"]) if ok else None
     rep["best"] = None if best is None else {"label": best["label"], "v": best["v"]}
     if best is not None:  # how much of the best result rests on the pessimistic fill rule
-        opt = summarize(replay(wins, cfg, {**best["v"], "strict": False}), wins)
+        opt = summarize(replay(wins, cfg, {**best["v"], "strict": False}, follow), wins)
         rep["best_if_fills_easier"] = {"pnl": opt["pnl"], "n": opt["n"]}
-    rep["note"] = ("Each test replays Winston's settings on Polymarket US's recorded order book with its real fees. "
-                   "Resting orders count as filled only when the price moves a cent past them. The best is the one "
-                   "that made the most while making money in both the older and the newer half of the data.")
+    rep["note"] = ("Each test buys when main Winston really bought (to the second) and trades it on Polymarket US's "
+                   "recorded order book with its real fees; the first line replays the same trades on the main market "
+                   "as a check. Resting orders count as filled only when the price moves a cent past them. The best is "
+                   "the one that made the most while making money in both the older and the newer half of the data.")
     if rep["hours"] < 48:
         rep["note"] += f" Only {rep['hours']} hours recorded so far: treat this as early."
     rep["runtime_sec"] = round(time.time() - t0, 1)

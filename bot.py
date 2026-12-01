@@ -1843,6 +1843,8 @@ async def open_position(side: str, quote: Dict[str, Any], *, manual: bool, confi
         save_state()  # an open position survives a restart
         add_log(f"[{mode.upper()}] BUY {side} @ {price:.2f} x{shares:.2f} (${pos['stake']:.2f}) "
                 f"#{pos['n_in_window']} {'MANUAL' if manual else cfg['signal_source']}")
+        if not manual:
+            usp_follow("buy", ws, side)
         log_event("entry", **{k: pos[k] for k in ("id", "mode", "side", "entry", "shares", "stake", "price_source",
                                                    "move_pct_at_entry", "confidence", "signal_source",
                                                    "n_in_window")}, why=why)
@@ -1978,6 +1980,8 @@ async def close_position(price: float, reason: str, settle: bool = False,
                    if us.get("pnl") is not None else (f" | on Polymarket US: {us.get('why')}" if us else "")))
         log_event("exit", id=pos["id"], mode=pos["mode"], side=pos["side"], exit=trade["exit"], reason=reason,
                   pnl=trade["pnl"], held_sec=trade["held_sec"], settled=settle)
+        if not settle and not pos.get("manual"):
+            usp_follow("sell", pos["window_start"], reason)
         think(f"exit{trade['id']}", f"{'✅' if pnl > 0 else '❌'} Sold {pos['side']} at {pc(price)} ({reason}). "
                                     f"{pnl:+.2f} USD after estimated fees.", "win" if pnl > 0 else "loss")
         if pos["mode"] == "live":
@@ -3244,6 +3248,7 @@ USP_OVR = ("rev_exit_pct", "take_profit", "stop_loss", "min_entry_price", "max_e
 USP_DEFAULT_V = {"tp": "maker", "cfg": {"rev_exit_pct": 0.0}}  # resting sell at the target, no quick exit (Dec 1 data)
 USP: Dict[str, Any] = {"enabled": True, "v": dict(USP_DEFAULT_V), "stake": None, "eng": None, "ws": None,
                        "last_t": None, "saved_n": 0, "started": None}
+USP_VER = 2  # 2: buys the moment main Winston buys (results from version 1's own, later buys are dropped once)
 USLAB: Dict[str, Any] = {"running": False, "status": "not run yet"}
 USLAB_FILE = DATA_DIR / "us_lab_report.json"
 
@@ -3255,6 +3260,8 @@ def usp_clean_v(raw: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
         v["decide"] = raw["decide"]
     if raw.get("entry") in ("taker", "maker"):
         v["entry"] = raw["entry"]
+    if raw.get("exit_on") in ("us", "main"):
+        v["exit_on"] = raw["exit_on"]
     if raw.get("tp") in ("taker", "maker", "none"):
         v["tp"] = raw["tp"]
     for k, lo, hi in (("maker_wait", 2, 120), ("improve", 0.0, 0.05), ("max_gap", 0.0, 0.5)):
@@ -3281,15 +3288,19 @@ def usp_load() -> None:
     USP["stake"] = d.get("stake")
     USP["started"] = d.get("started")
     eng = uslab.USPaper({**cfg}, USP["v"], USP["stake"])
-    eng.trades = list(d.get("trades") or [])[-1000:]
-    eng.load(d.get("engine") or {})
+    if int(d.get("ver") or 1) < USP_VER:
+        USP["started"] = int(time.time())
+        add_log("[US PAPER] Updated: it now buys the moment main Winston buys. Starting a fresh count.")
+    else:
+        eng.trades = list(d.get("trades") or [])[-1000:]
+        eng.load(d.get("engine") or {})
     USP["eng"], USP["saved_n"] = eng, len(eng.trades)
 
 
 def usp_save() -> None:
     eng = USP["eng"]
     try:
-        payload = {"enabled": USP["enabled"], "v": USP["v"], "stake": USP["stake"], "started": USP["started"],
+        payload = {"ver": USP_VER, "enabled": USP["enabled"], "v": USP["v"], "stake": USP["stake"], "started": USP["started"],
                    "trades": eng.trades[-1000:] if eng else [], "engine": eng.dump() if eng else {}}
         tmp = USP_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, default=str))
@@ -3335,18 +3346,54 @@ def usp_tick(q: Dict[str, Any], elapsed: float, ws: int) -> None:
     if USP["last_t"] == (ws, t) or not 0 <= t < WINDOW:
         return
     USP["last_t"] = (ws, t)
-    u = us_now_fresh(ws)
+    eng.step(t, usp_row(q, ws))
+    usp_flush(eng)
+
+
+def usp_row(q: Dict[str, Any], ws: int) -> Dict[str, Any]:
+    """Right now's prices for the US paper account: the main feed, and Polymarket US's book straight from the
+    stream (newest), else the once-a-second US price."""
     real = q.get("source") != "estimated"
-    row = {"btc": btc_adj(), "raw": st["btc"], "up": q.get("up"), "down": q.get("down"),
-           "ub": q.get("up_bid") if real else None, "ua": q.get("up_ask") if real else None,
-           "db": q.get("down_bid") if real else None, "da": q.get("down_ask") if real else None,
-           "usb": u["ub"] if u else None, "usa": u["ua"] if u else None}
-    eng.step(t, row)
+    ub = ua = None
+    top = us_ws_top("cpc-" + us_event_slug(ws)) if st["us_long_is"] == "UP" else None
+    if top and top[0] is not None and top[1] is not None:
+        ub, ua = top
+    else:
+        u = us_now_fresh(ws)
+        if u:
+            ub, ua = u["ub"], u["ua"]
+    return {"btc": btc_adj(), "raw": st["btc"], "up": q.get("up"), "down": q.get("down"),
+            "ub": q.get("up_bid") if real else None, "ua": q.get("up_ask") if real else None,
+            "db": q.get("down_bid") if real else None, "da": q.get("down_ask") if real else None,
+            "usb": ub, "usa": ua}
+
+
+def usp_flush(eng) -> None:
     for e in eng.events:
         add_log(f"[US PAPER] {e}")
     eng.events.clear()
-    if len(eng.trades) != USP["saved_n"]:
+    key = (len(eng.trades), (eng.pos or {}).get("opened_at"), (eng.pend or {}).get("t"))
+    if key != USP.get("saved_key"):  # save when something changed, not every second
+        USP["saved_key"] = key
         usp_save()
+
+
+def usp_follow(kind: str, ws: int, arg: str) -> None:
+    """Main Winston (the owner's) just bought (arg = side) or sold (arg = its reason): the US paper account does
+    the same on Polymarket US in the same instant, at the stream's newest price."""
+    try:
+        eng = USP["eng"]
+        if not USP["enabled"] or ACTIVE["uid"] != OWNER or eng is None or USP["ws"] != ws:
+            return
+        qm, qu = eng.quotes(usp_row(st["last_quote"] or {}, ws))
+        t = max(0, min(WINDOW - 1, int(time.time() - ws)))
+        if kind == "buy":
+            eng.follow_buy(t, arg, qm, qu)
+        else:
+            eng.follow_sell(t, arg, qu)
+        usp_flush(eng)
+    except Exception as e:  # noqa: BLE001  (never let the US paper account break a real trade)
+        print(f"US paper follow error: {describe_exc(e)[:300]}", flush=True)
 
 
 def usp_totals(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -3384,7 +3431,7 @@ def usp_view() -> Dict[str, Any]:
                 "main_up_bid": q.get("up_bid"), "main_up_ask": q.get("up_ask"),
                 "stream": "live" if time.time() - st["us_ws_alive"] < 15 else "down",
                 "us_start": round(usT + st["basis"], 2) if usT else None, "main_start": tgt,
-                "btc": btc_adj(), "seconds_left": round(WINDOW - (time.time() - ws))},
+                "btc": btc_adj(), "seconds_left": round(WINDOW - (time.time() - ws)) if ws else None},
         "lab": lab, "lab_running": USLAB["running"], "lab_status": USLAB["status"],
     }
 
@@ -3407,8 +3454,8 @@ async def run_us_lab() -> None:
 
 
 async def us_lab_task() -> None:
-    """The US lab every 3 hours (its data grows every round), starting 10 minutes after boot."""
-    await asyncio.sleep(float(os.environ.get("USLAB_START_DELAY_SEC", "600")))
+    """The US lab every 3 hours (its data grows every round), first a minute after boot (before the main lab)."""
+    await asyncio.sleep(float(os.environ.get("USLAB_START_DELAY_SEC", "60")))
     while True:
         if POLY_SDK and os.environ.get("POLYMARKET_KEY_ID"):
             while USLAB["running"] or st["lab_running"] or FIX["running"]:
