@@ -16,6 +16,7 @@ Polymarket US rules it follows (all checked against the owner's real account his
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from collections import Counter, defaultdict
@@ -27,7 +28,9 @@ import strategy as S
 
 WINDOW = S.WINDOW
 EST_VOL = 0.10
-US_FEE = 0.11
+US_FEE = float(os.environ.get("US_FEE_COEF", "0.11"))  # app/web tier 1; the API rate is 0.0695 (Nov 25 schedule)
+API_FEE = 0.0695
+API_REBATE = 0.70  # temporary API taker rebate, Nov 21 - Dec 31 2026 (third-party summary of the US fee schedule)
 
 # How to trade Polymarket US. Every key is something the US paper account and the lab can change.
 DEFAULT_V: Dict[str, Any] = {
@@ -45,8 +48,8 @@ DEFAULT_V: Dict[str, Any] = {
 }
 
 
-def fee(contracts: float, p: float) -> float:
-    return US_FEE * contracts * p * (1 - p) if 0 < p < 1 else 0.0
+def fee(contracts: float, p: float, k: Optional[float] = None) -> float:
+    return (US_FEE if k is None else k) * contracts * p * (1 - p) if 0 < p < 1 else 0.0
 
 
 def us_quote(r: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -150,7 +153,7 @@ class USPaper:
 
     # ----------------------------------------------------------------- step ----
     def _fee(self, c: float, p: float) -> float:
-        return 0.0 if self.v.get("venue") == "main" else fee(c, p)
+        return 0.0 if self.v.get("venue") == "main" else fee(c, p, self.v.get("fee_k"))
 
     def quotes(self, r: Optional[Dict[str, Any]]):
         qm = main_quote(r)
@@ -221,7 +224,12 @@ class USPaper:
             if qu is None:
                 self.pos["sell_asap"] = why  # no US price this second: sell on the next one that has one
                 return True
-            self._close(qu[self.pos["side"].lower() + "_bid"], f"sold with Winston ({why})", t, taker=True)
+            sd = self.pos["side"].lower()
+            if self.v.get("exit_maker_wait") and why.startswith("take profit"):
+                # the price is rising: rest the sell at the ask (no fee) and only take the bid if it hasn't filled
+                self.pos["exit_pend"] = {"px": qu[sd + "_ask"], "t": t, "why": why}
+                return True
+            self._close(qu[sd + "_bid"], f"sold with Winston ({why})", t, taker=True)
             return True
         return False
 
@@ -311,6 +319,15 @@ class USPaper:
         bid = qu[pos["side"].lower() + "_bid"]
         if pos.get("sell_asap"):
             self._close(bid, f"sold with Winston ({pos['sell_asap']})", t, taker=True)
+            return
+        xp = pos.get("exit_pend")
+        if xp:
+            if bid >= xp["px"] + (0.01 if self.v["strict"] else 0.0) - 1e-9:
+                self.stats["maker_exit_filled"] += 1
+                self._close(xp["px"], f"sold with Winston ({xp['why']}, resting sell)", t, taker=False)
+            elif t - xp["t"] >= self.v["exit_maker_wait"]:
+                self.stats["maker_exit_missed"] += 1
+                self._close(bid, f"sold with Winston ({xp['why']})", t, taker=True)
             return
         if pos.get("tp_px") and bid >= pos["tp_px"] + (0.01 if self.v["strict"] else 0.0) - 1e-9:
             self._close(pos["tp_px"], "take profit (resting sell)", t, taker=False)
@@ -456,6 +473,8 @@ VARIANTS: List[tuple] = [
     ("Instant buy, resting sell, US exit rules, no quick exit", {"tp": "maker", "cfg": NOQ}),
     ("Instant buy, resting sell, US exit rules", {"tp": "maker"}),
     ("Instant buy and sell, US exit rules", {}),
+    ("Sell with Winston, take profits with a resting sell at the ask (3s)", {**WITH, "exit_maker_wait": 3}),
+    ("Sell with Winston, take profits with a resting sell at the ask (8s)", {**WITH, "exit_maker_wait": 8}),
     ("Resting buy at the bid (10s), resting sell, else sell with Winston",
      {**WITH, "entry": "maker", "maker_wait": 10, "tp": "maker"}),
     ("Resting buy 1c above the bid (10s), resting sell, else sell with Winston",
@@ -495,7 +514,9 @@ def summarize(eng: USPaper, wins: List[Dict[str, Any]]) -> Dict[str, Any]:
            "exits": dict(sorted(ex.items(), key=lambda kv: -kv[1]["n"])[:6]),
            "avg_entry": round(sum(t["entry"] for t in T) / len(T), 3) if T else None,
            "maker_buys": {"posted": st["maker_entry_posted"], "filled": st["maker_entry_filled"]},
-           "maker_sells": st["maker_tp_filled"], "no_us_price": st["no_us_price"],
+           "maker_sells": st["maker_tp_filled"] + st["maker_exit_filled"],
+           "maker_exit": {"filled": st["maker_exit_filled"], "missed": st["maker_exit_missed"]},
+           "no_us_price": st["no_us_price"],
            "skipped": st["skipped_gap"] + st["skipped_us_price"], "busy": st["busy"]}
     return out
 
@@ -532,6 +553,16 @@ def run(d: Path, cfg: Dict[str, Any], say=print) -> Dict[str, Any]:
     if best is not None:  # how much of the best result rests on the pessimistic fill rule
         opt = summarize(replay(wins, cfg, {**best["v"], "strict": False}, follow), wins)
         rep["best_if_fills_easier"] = {"pnl": opt["pnl"], "n": opt["n"]}
+    # the same trades at the API fee rate, and with the temporary 70% API rebate
+    rep["fee_rates"] = {"now": US_FEE, "api": API_FEE, "api_rebate": round(API_FEE * (1 - API_REBATE), 4)}
+    for x in rep["tests"]:
+        if x["check"]:
+            continue
+        a = summarize(replay(wins, cfg, {**x["v"], "fee_k": API_FEE}, follow), wins)
+        b = summarize(replay(wins, cfg, {**x["v"], "fee_k": API_FEE * (1 - API_REBATE)}, follow), wins)
+        x["at_api"], x["at_api_rebate"] = a["pnl"], b["pnl"]
+    say("USLAB at the API fee rate (0.0695) / with the 70% API rebate: " + " | ".join(
+        f"{x['label'][:38]} ${x['at_api']:+.0f} / ${x['at_api_rebate']:+.0f}" for x in rep["tests"] if "at_api" in x))
     rep["note"] = ("Each test buys when main Winston really bought (to the second) and trades it on Polymarket US's "
                    "recorded order book with its real fees; the first line replays the same trades on the main market "
                    "as a check. Resting orders count as filled only when the price moves a cent past them. The best is "

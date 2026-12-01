@@ -3245,10 +3245,10 @@ async def us_audit_task() -> None:
 USP_FILE = DATA_DIR / "us_paper.json"
 USP_OVR = ("rev_exit_pct", "take_profit", "stop_loss", "min_entry_price", "max_entry_price", "hold_to_settle_price",
            "max_tp_price")
-USP_DEFAULT_V = {"tp": "maker", "cfg": {"rev_exit_pct": 0.0}}  # resting sell at the target, no quick exit (Dec 1 data)
+USP_DEFAULT_V = {"exit_on": "main"}  # buy and sell with main Winston: the US lab's best on Dec 1 (16 h of US books)
 USP: Dict[str, Any] = {"enabled": True, "v": dict(USP_DEFAULT_V), "stake": None, "eng": None, "ws": None,
                        "last_t": None, "saved_n": 0, "started": None}
-USP_VER = 2  # 2: buys the moment main Winston buys (results from version 1's own, later buys are dropped once)
+USP_VER = 3  # 2: buys the moment main Winston buys; 3: sells with it too (each drops the earlier results once)
 USLAB: Dict[str, Any] = {"running": False, "status": "not run yet"}
 USLAB_FILE = DATA_DIR / "us_lab_report.json"
 
@@ -3264,7 +3264,7 @@ def usp_clean_v(raw: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
         v["exit_on"] = raw["exit_on"]
     if raw.get("tp") in ("taker", "maker", "none"):
         v["tp"] = raw["tp"]
-    for k, lo, hi in (("maker_wait", 2, 120), ("improve", 0.0, 0.05), ("max_gap", 0.0, 0.5)):
+    for k, lo, hi in (("maker_wait", 2, 120), ("improve", 0.0, 0.05), ("max_gap", 0.0, 0.5), ("exit_maker_wait", 0, 30)):
         if isinstance(raw.get(k), (int, float)):
             v[k] = max(lo, min(hi, raw[k]))
     if isinstance(raw.get("strict"), bool):
@@ -3285,12 +3285,14 @@ def usp_load() -> None:
         return
     USP["enabled"] = bool(d.get("enabled", True))
     USP["v"] = usp_clean_v(d.get("v") or {}, USP_DEFAULT_V) if d.get("v") else dict(USP_DEFAULT_V)
+    if int(d.get("ver") or 1) < 3:
+        USP["v"] = dict(USP_DEFAULT_V)  # the lab's best so far
     USP["stake"] = d.get("stake")
     USP["started"] = d.get("started")
     eng = uslab.USPaper({**cfg}, USP["v"], USP["stake"])
     if int(d.get("ver") or 1) < USP_VER:
         USP["started"] = int(time.time())
-        add_log("[US PAPER] Updated: it now buys the moment main Winston buys. Starting a fresh count.")
+        add_log("[US PAPER] Updated: it now buys and sells the moment main Winston does. Starting a fresh count.")
     else:
         eng.trades = list(d.get("trades") or [])[-1000:]
         eng.load(d.get("engine") or {})
