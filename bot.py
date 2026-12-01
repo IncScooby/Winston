@@ -53,6 +53,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, create_model
 
 import accounts as acc_mod
+import autopsy as A
 import strategy as strat
 
 try:  # live SDK is optional until you flip the switch
@@ -244,11 +245,72 @@ CONTROLS = [
     ("max_stake_pct_balance", "Stake & live safety", "Max % of balance per trade", "num", 0, 100, 1, "p0",
      "Live trades never use more than this share of your linked balance. 0 = no percentage cap."),
 ]
+# Plain-English version of every control, for people new to trading (shown on hover, or tap in Explain mode).
+# A "point" is one cent on a $1 contract: buying at 55% and selling at 65% is +10 points.
+EASY_HELP = {
+    "min_confidence": "How sure Winston's signal must be before it thinks about buying. Higher means fewer, pickier trades.",
+    "min_btc_move": "How far Bitcoin must already be past the price to beat before Winston buys. Bigger means it waits "
+                    "for a clearer move.",
+    "terry_weight": "How much Terry's opinion counts when Winston guesses its chance of winning (Smart and Terry modes).",
+    "entry_min_sec": "How many seconds into each 5-minute round Winston waits before it may buy.",
+    "entry_max_sec": "After this many seconds into the round, Winston stops buying. Late buys have less time to work.",
+    "confirm_sec": "Bitcoin must stay on the same side for this many seconds before Winston buys. Filters out flickers.",
+    "follow_recent_rounds": "Only buy in the direction the last few rounds went. 0 turns this off.",
+    "max_vol_5m": "Skip buying while Bitcoin is bouncing around wildly. 0 turns this off.",
+    "chop_lookback_sec": "How far back Winston looks when counting how often Bitcoin crossed the price to beat.",
+    "max_chop_crosses": "If Bitcoin crossed the price to beat more often than this lately, it's too choppy and Winston "
+                        "skips.",
+    "align_min_odds": "The side Winston buys must already cost at least this much, so it isn't betting against "
+                      "everyone else.",
+    "max_spread": "The biggest gap allowed between the buying price and the selling price. A big gap costs money the "
+                  "moment you buy.",
+    "knife_pts": "Skip a side whose price just dropped this many points (a \"falling knife\").",
+    "knife_window_sec": "How many seconds back Winston checks for that sudden price drop.",
+    "vol_lookback_sec": "How many seconds of Bitcoin movement Winston uses to judge how jumpy the market is.",
+    "min_entry_price": "The cheapest price Winston will pay. 40% means 40 cents for a contract that pays $1 if it wins.",
+    "max_entry_price": "The most Winston will pay. Expensive contracts win more often but earn very little.",
+    "min_edge": "Winston's guess of its chance to win must beat the price by at least this many points.",
+    "min_win_prob": "The lowest chance of winning (Winston's own estimate) it will accept before buying.",
+    "max_trades_per_window": "The most trades Winston may make in one 5-minute round.",
+    "max_window_losses": "After this many losing trades in one round, Winston waits for the next round.",
+    "reentry_cooldown_sec": "Seconds Winston waits after selling before it may buy again in the same round.",
+    "after_loss_cooldown_sec": "A longer wait used after a losing trade.",
+    "allow_reentry_after_loss": "Let Winston buy the same side again after it lost on that side this round.",
+    "allow_flip": "Let Winston buy the opposite side after a loss this round.",
+    "loss_streak_pause": "After this many losing trades in a row, Winston takes a break.",
+    "streak_pause_windows": "How many 5-minute rounds that break lasts. 0 means no break.",
+    "take_profit": "Sell once the price is this many points above what Winston paid. 10 points means buy at 55%, "
+                   "sell at 65%.",
+    "stop_loss": "Safety net: sell if the price falls this many points below what Winston paid.",
+    "max_tp_price": "Winston never aims to sell above this price, because prices near 100% rarely find a buyer.",
+    "exit_confirm_sec": "How long the profit target must hold before Winston sells. 0 sells right away.",
+    "scalp_mode": "On: take the set profit and get out. Off: let winning trades run and sell when they start to drop.",
+    "trail_pct": "Only with Scalp mode off: sell once the price drops this many points from its best.",
+    "hold_to_settle_price": "If a trade is winning and priced above this, Winston keeps it to the end of the round "
+                            "instead of selling. 100% means never.",
+    "force_exit_sec": "At this many seconds into the round, Winston sells anything still open.",
+    "inval_buffer_pct": "How far Bitcoin must cross to the wrong side of the price to beat before Winston treats the "
+                        "trade as broken.",
+    "inval_hold_sec": "How long Bitcoin must stay on the wrong side before Winston sells.",
+    "rev_exit_pct": "Quick exit: if Bitcoin suddenly turns against the trade by this much, sell at once, before the "
+                    "price catches up. 0 turns it off.",
+    "rev_window_sec": "How many seconds the quick exit watches.",
+    "min_hold_sec": "The safety-net sell can't happen in the first few seconds after buying.",
+    "manual_hands_off": "On: trades you make yourself are never sold by Winston. Off: Winston manages them too.",
+    "stake_usd": "How many dollars each trade uses.",
+    "fee_pct": "An estimate of trading fees, taken out of practice results.",
+    "max_daily_loss": "Real money only: if you lose this much in a day, Winston switches back to practice mode.",
+    "max_live_stake": "Real money only: the most dollars any single real trade can use.",
+    "max_stake_pct_balance": "Real money only: the most of your account balance a single trade can use.",
+}
+# Simple view shows only these sliders (presets still set everything).
+SIMPLE_KEYS = ["stake_usd", "take_profit", "stop_loss", "max_trades_per_window"]
 # Controlled by dedicated buttons in the header / controls tab, so not in the slider list.
 INTERNAL_KEYS = {"live_trading", "paused", "signal_source", "winston_veto"}
 STAKE_KEYS = {"stake_usd", "fee_pct", "max_daily_loss", "max_live_stake", "max_stake_pct_balance"}
 PRESET_KEYS = [c[0] for c in CONTROLS if c[0] not in STAKE_KEYS]
-SCHEMA_JSON = [{"key": k, "group": g, "label": lb, "kind": kd, "min": lo, "max": hi, "step": stp, "fmt": f, "help": h}
+SCHEMA_JSON = [{"key": k, "group": g, "label": lb, "kind": kd, "min": lo, "max": hi, "step": stp, "fmt": f, "help": h,
+                "easy": EASY_HELP.get(k, ""), "simple": k in SIMPLE_KEYS}
                for (k, g, lb, kd, lo, hi, stp, f, h) in CONTROLS]
 
 
@@ -300,6 +362,9 @@ def check_schema() -> list:
             bad.append(f"{k} is in the schema but not in DEFAULT_CONFIG")
     if len(set(keys)) != len(keys):
         bad.append("duplicate keys in the schema")
+    for k in keys:
+        if not EASY_HELP.get(k):
+            bad.append(f"{k} has no plain-English explanation in EASY_HELP")
     for (k, _g, _l, kind, lo, hi, _s, _f, _h) in CONTROLS:
         if kind == "bool" and k not in BOOL_KEYS:
             bad.append(f"{k} is a bool control but not in BOOL_KEYS")
@@ -326,7 +391,8 @@ st: Dict[str, Any] = {
     "ticks": deque(maxlen=600), "history": [], "odds_hist": [],
     "window_start": None, "window_open": None, "open_source": "", "partial": False,
     "win_trades": {}, "win_losses": {}, "side_block": {}, "last_exit_loss": False, "basis": 0.0,
-    "loss_streak": 0, "pause_until": 0.0, "tick_buf": [], "rounds": [], "cfg_backups": [], "my_presets": [], "decisions": [], "entry_fails": {}, "round_terry": None, "round_mom": None, "round_terry_lean": None,
+    "loss_streak": 0, "pause_until": 0.0, "tick_buf": [], "rounds": [], "cfg_backups": [], "my_presets": [],
+    "prefs": {"view": "pro"},"decisions": [], "entry_fails": {}, "round_terry": None, "round_mom": None, "round_terry_lean": None,
     "mid_hist": deque(maxlen=400), "gates": [], "eval": {}, "side_since": {"side": None, "since": 0.0}, "last_exit_ts": 0.0, "entry_block_until": 0.0,
     "terry": None, "terry_status": "starting", "terry_key": None,
     "gamma": {}, "gamma_status": "starting", "clob": None, "clob_status": "starting",
@@ -377,7 +443,7 @@ ACC = acc_mod.Accounts(DATA_DIR, app_secret(), TERMS["version"], TERMS["live_ris
 USER_KEYS = ("position", "trades", "win_trades", "win_losses", "side_block", "last_exit_loss", "last_exit_ts",
              "loss_streak", "pause_until", "decisions", "entry_fails", "entry_block_until", "gates", "eval", "signal",
              "side_since", "client", "creds", "account", "live_error", "close_fail_ts", "chat", "now_thinking",
-             "last_kind", "my_presets", "cfg_backups", "logs", "lock", "user_ws")
+             "last_kind", "my_presets", "cfg_backups", "logs", "lock", "user_ws", "prefs")
 CTX: Dict[str, Dict[str, Any]] = {OWNER: {}}  # uid -> parked {"cfg", "meta", "st"} (the active one lives in the globals)
 ACTIVE = {"uid": OWNER}
 
@@ -389,7 +455,7 @@ def fresh_user_state() -> Dict[str, Any]:
             "side_since": {"side": None, "since": 0.0}, "client": None, "creds": None,
             "account": {"status": "not linked"}, "live_error": "", "close_fail_ts": 0.0, "chat": [],
             "now_thinking": "Getting ready...", "last_kind": {}, "my_presets": [], "cfg_backups": [], "logs": [],
-            "lock": asyncio.Lock(), "user_ws": None}
+            "lock": asyncio.Lock(), "user_ws": None, "prefs": {"view": "simple"}}  # new people start in Simple view
 
 
 def user_name(uid: str) -> str:
@@ -431,6 +497,14 @@ def user_file(uid: str) -> Path:
     return USERS_DIR / f"{re.sub(r'[^A-Za-z0-9_-]', '', uid)}.json"
 
 
+def clean_prefs(raw: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
+    """Per-account dashboard preferences (only known keys and values are kept)."""
+    out = dict(base)
+    if raw.get("view") in ("simple", "pro"):
+        out["view"] = raw["view"]
+    return out
+
+
 def load_user(uid: str) -> None:
     """Create (or reload) a person's parked Winston from their file."""
     ust = fresh_user_state()
@@ -444,6 +518,8 @@ def load_user(uid: str) -> None:
             ust["cfg_backups"] = list(data.get("cfg_backups", []))[-10:]
             ust["loss_streak"] = int(data.get("loss_streak") or 0)
             ust["pause_until"] = float(data.get("pause_until") or 0.0)
+            if isinstance(data.get("prefs"), dict):
+                ust["prefs"] = clean_prefs(data["prefs"], ust["prefs"])
             if isinstance(data.get("position"), dict):
                 ust["position"] = data["position"]
             for k, v in (data.get("config") or {}).items():
@@ -667,7 +743,8 @@ def save_state() -> None:
             del bk[:-10]
         payload = {"schema": SCHEMA, "trades": st["trades"][-2000:], "config": cur, "position": st["position"],
                    "loss_streak": st["loss_streak"], "pause_until": st["pause_until"], "us_long_is": st["us_long_is"],
-                   "rounds": st.get("rounds", [])[-200:], "cfg_backups": bk, "my_presets": st.get("my_presets", [])}
+                   "rounds": st.get("rounds", [])[-200:], "cfg_backups": bk, "my_presets": st.get("my_presets", []),
+                   "prefs": st["prefs"]}
         tmp = STATE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload))
         tmp.replace(STATE_FILE)
@@ -686,7 +763,8 @@ def save_user_state() -> None:
             bk.append({"ts": int(time.time()), "config": cur})
             del bk[:-10]
         payload = {"trades": st["trades"][-2000:], "config": cur, "my_presets": st["my_presets"], "cfg_backups": bk,
-                   "position": st["position"], "loss_streak": st["loss_streak"], "pause_until": st["pause_until"]}
+                   "position": st["position"], "loss_streak": st["loss_streak"], "pause_until": st["pause_until"],
+                   "prefs": st["prefs"]}
         p = user_file(uid)
         tmp = p.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, default=str))
@@ -707,6 +785,8 @@ def load_state() -> None:
             if data.get("us_long_is") in ("UP", "DOWN"):
                 st["us_long_is"] = data["us_long_is"]  # learned once; no need to re-learn after every restart
             st["pause_until"] = float(data.get("pause_until") or 0.0)
+            if isinstance(data.get("prefs"), dict):
+                st["prefs"] = clean_prefs(data["prefs"], st["prefs"])
             pos = data.get("position")
             if isinstance(pos, dict) and pos.get("side") and pos.get("entry"):
                 st["position"] = pos  # settles by itself on the first tick if its round is already over
@@ -1534,6 +1614,10 @@ async def open_position(side: str, quote: Dict[str, Any], *, manual: bool, confi
             "confidence": confidence, "manual": manual, "order_id": order.get("order_id"),
             "fee_pct": cfg["fee_pct"], "peak": round(price, 4), "inval_since": None, "tp_since": None,
             "n_in_window": st["win_trades"][ws],
+            # the exit settings at the time, so the trade story can say where the stop really was
+            "stop_at": round(max(0.0, price - cfg["stop_loss"]), 4),
+            "tp_at": round(min(cfg["max_tp_price"], price + cfg["take_profit"]), 4),
+            "rev_at": [cfg["rev_exit_pct"], cfg["rev_window_sec"]], "why": why[:300],
         }
         st["position"] = pos
         save_state()  # an open position survives a restart
@@ -2231,16 +2315,26 @@ COMMUNITY_FILE = DATA_DIR / "community_report.json"
 COMMUNITY_EVENTS = DATA_DIR / "community_events.jsonl"
 
 
-async def run_lab_process(*extra: str) -> int:
+async def run_lab_process(*extra: str, quiet: bool = False) -> int:
+    """lab.py in its own low-priority process. quiet=True (someone else's fix test) keeps its lines out of the
+    server log unless it fails."""
     cmd = [sys.executable, str(BASE_DIR / "lab.py"), str(DATA_DIR), *extra]
     if shutil.which("nice"):
         cmd = ["nice", "-n", "15"] + cmd
     proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(BASE_DIR), stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.STDOUT)
     assert proc.stdout is not None
+    tail: deque = deque(maxlen=6)
     async for raw in proc.stdout:
-        print(raw.decode(errors="replace").rstrip()[:900], flush=True)
-    return await proc.wait()
+        line = raw.decode(errors="replace").rstrip()[:900]
+        tail.append(line)
+        if not quiet:
+            print(line, flush=True)
+    rc = await proc.wait()
+    if quiet and rc != 0:
+        for line in tail:
+            print("FIX error: " + line, flush=True)
+    return rc
 
 
 async def run_community() -> None:
@@ -2270,6 +2364,10 @@ async def run_lab() -> None:
         return
     st["lab_running"], st["lab_status"] = True, "running"
     try:
+        for _ in range(60):  # let a running "test a fix" finish first (two replays at once could run out of memory)
+            if not FIX["running"]:
+                break
+            await asyncio.sleep(5)
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         async with as_user(OWNER):  # the lab studies the owner's Winston
             inp = {"config": {**cfg, "live_trading": False}, "presets": PRESET_LIST + st["my_presets"]}
@@ -2293,6 +2391,210 @@ async def lab_task() -> None:
     while True:
         await run_lab()
         await asyncio.sleep(LAB_EVERY)
+
+
+# ========================================================== TRADE STORY ==
+# Tap a trade dot on the chart: what happened in that trade, second by second, and what other exit rules would
+# have done with it. "Test a fix for moments like this" then replays small changes on every similar trade and on
+# every recorded round (lab.py --fix, its own low-priority process) and only offers one that wins overall.
+FIX_DIR = DATA_DIR / "fixes"
+FIX: Dict[str, Any] = {"running": None, "id": None, "last": {}}  # one fix test at a time, across all accounts
+
+
+def _ticks_in(path: Path, t0: int, t1: int) -> List[Dict[str, Any]]:
+    """Rows of one ticks file with t0 <= ts <= t1. The file is in time order, so a binary search finds the start
+    without reading the whole 40 MB."""
+    out: List[Dict[str, Any]] = []
+    if not path.exists():
+        return out
+    with path.open("rb") as f:
+        size = f.seek(0, 2)
+        lo, hi = 0, size
+        while hi - lo > 16384:
+            mid = (lo + hi) // 2
+            f.seek(mid)
+            f.readline()
+            try:
+                ts = json.loads(f.readline())["ts"]
+            except Exception:  # noqa: BLE001  (end of file or a torn line)
+                hi = mid
+                continue
+            if ts < t0:
+                lo = mid
+            else:
+                hi = mid
+        f.seek(lo)
+        if lo:
+            f.readline()
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            ts = r.get("ts") or 0
+            if ts > t1:
+                break
+            if ts >= t0:
+                out.append(r)
+    return out
+
+
+def ticks_between(t0: int, t1: int, buf: List[str]) -> List[Dict[str, Any]]:
+    """Recorded seconds t0..t1 from the rotated file, the current file and the not-yet-written buffer."""
+    rows = _ticks_in(TICK_FILE.with_suffix(".jsonl.1"), t0, t1) + _ticks_in(TICK_FILE, t0, t1)
+    for line in buf:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if t0 <= (r.get("ts") or 0) <= t1:
+            rows.append(r)
+    return rows
+
+
+def _mmss(t: float) -> str:
+    t = max(0, int(round(t)))
+    return f"{t // 60}:{t % 60:02d}"
+
+
+def _pts(x: float) -> str:
+    return f"{abs(round(x * 100)):g}"
+
+
+def story_text(tr: Dict[str, Any], pat: Dict[str, Any], t_in: int, gap: Optional[float], stop_at: float,
+               need_usd: Optional[float]) -> List[str]:
+    """The trade in a few plain sentences."""
+    side, entry, ex = tr["side"].capitalize(), float(tr["entry"]), float(tr.get("exit") or 0)
+    who_ = "You" if tr.get("manual") else "Winston"
+    s = f"{who_} bought {side} at {pc(entry)}, {_mmss(t_in)} into the round"
+    if gap is not None:
+        s += f", with BTC ${abs(gap):,.0f} {'above' if gap >= 0 else 'below'} the price to beat"
+    out = [s + "."]
+    k = pat.get("kind")
+    if k == "slow slide":
+        t = (f"Over the next {pat['against_sec']} seconds BTC slid ${pat['against_usd']:,.0f} the wrong way. Its "
+             f"fastest 2-second move was only ${pat['drop2_usd']:,.0f}")
+        out.append(t + (f", less than the ${need_usd:,.0f} the quick exit watches for." if need_usd
+                        else ", and the quick exit was off."))
+    elif k == "sudden drop":
+        t = f"BTC moved ${pat['drop2_usd']:,.0f} the wrong way within 2 seconds"
+        out.append(t + (f" (${pat['against_usd']:,.0f} in total)." if pat["against_usd"] > pat["drop2_usd"] * 1.2 else "."))
+    elif k == "gave back a gain":
+        out.append(f"It was ahead first: the price reached {pc(pat['peak_bid'])}, {_pts(pat['peak_bid'] - entry)} points "
+                   f"above what it paid. Then BTC turned ${pat['against_usd']:,.0f} the wrong way.")
+    elif k == "odds fell on their own":
+        out.append(f"BTC only moved ${pat['against_usd']:,.0f} the wrong way, but the price of {side} still fell to "
+                   f"{pc(pat['low_bid'])}. Other traders pushed it down.")
+    elif k == "ended on the wrong side":
+        out.append("It was still open when the round ended, and BTC finished on the wrong side of the price to beat.")
+    elif k == "clean win":
+        t = (f"BTC moved ${pat['best_usd']:,.0f} its way, and " if pat["best_usd"] >= 2 else "") \
+            + f"the price of {side} rose to {pc(pat['peak_bid'])}."
+        out.append(t[0].upper() + t[1:])
+    elif k == "won at the end":
+        out.append("It was held to the end of the round and BTC finished on its side.")
+    reason = str(tr.get("reason", ""))
+    if reason.startswith("emergency stop"):
+        slip = stop_at - ex
+        out.append(f"The stop at {pc(stop_at)} sold it at {pc(ex)}" +
+                   (f", {_pts(slip)} points past the stop: the price fell faster than Winston could sell." if slip >= 0.015
+                    else "."))
+    elif reason.startswith("BTC reversed"):
+        out.append(f"The quick exit saw BTC turn and sold it at {pc(ex)}.")
+    elif reason.startswith("gap invalidated"):
+        out.append(f"BTC stayed on the wrong side of the price to beat, so Winston sold at {pc(ex)}.")
+    elif reason.startswith("take profit"):
+        out.append(f"Take profit sold it at {pc(ex)}.")
+    elif reason.startswith("time exit"):
+        out.append(f"The time limit closed it at {pc(ex)}.")
+    elif reason.startswith("cash out"):
+        out.append(f"You cashed out at {pc(ex)}.")
+    elif reason.startswith(("profit locked", "gave back profit")):
+        out.append(f"The trailing stop sold it at {pc(ex)}.")
+    elif not reason.startswith(("window expired", "round ended")):
+        out.append(f"Sold at {pc(ex)} ({reason}).")
+    pnl = float(tr["pnl"])
+    out.append(f"Result: {'+' if pnl >= 0 else '-'}${abs(pnl):.2f} after fees, held {round(tr.get('held_sec') or 0)} seconds.")
+    return out
+
+
+def build_story(tr: Dict[str, Any], c: Dict[str, Any], ticks: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Everything the trade card shows. Pure: works on copies, so it runs in a worker thread."""
+    ws, side, entry = int(tr["window_start"]), tr["side"], float(tr["entry"])
+    pnl, reason = float(tr["pnl"]), str(tr.get("reason", ""))
+    t_in = max(0, min(WINDOW - 1, int(round(tr["opened_at"] - ws))))
+    t_out = max(t_in, min(WINDOW, int(round(tr["closed_at"] - ws))))
+    then = tr.get("stop_at") is not None  # trades from before v11.1 don't carry their exit settings
+    stop_at = float(tr["stop_at"]) if then else round(max(0.0, entry - c["stop_loss"]), 4)
+    tp_at = float(tr["tp_at"]) if tr.get("tp_at") is not None else round(min(c["max_tp_price"], entry + c["take_profit"]), 4)
+    rev = (tr.get("rev_at") or [c["rev_exit_pct"], c["rev_window_sec"]])
+    s: Dict[str, Any] = {
+        "id": tr.get("id"), "side": side, "mode": tr.get("mode"), "manual": bool(tr.get("manual")), "pnl": round(pnl, 2),
+        "entry": entry, "exit": tr.get("exit"), "reason": reason, "held_sec": tr.get("held_sec"), "stake": tr.get("stake"),
+        "opened_at": tr["opened_at"], "closed_at": tr["closed_at"], "ws": ws, "t_in": t_in, "t_out": t_out,
+        "stop_at": stop_at, "tp_at": tp_at, "levels_then": then, "why": tr.get("why") or "",
+        "rev": rev, "recorded": False, "path": [], "whatifs": [], "pattern": {},
+    }
+    W = A.window_from_ticks(ws, ticks)
+    gap = None
+    if tr.get("btc_at_entry") and tr.get("btc_open"):
+        gap = float(tr["btc_at_entry"]) - float(tr["btc_open"])
+    if W is None or not any(W["sec"][t_in:t_out + 1]):
+        s["summary"] = story_text(tr, {}, t_in, gap, stop_at, None)
+        s["note"] = "This round wasn't recorded second by second, so only the basics are shown."
+        return s
+    sec, target = W["sec"], W["target"]
+    s["recorded"], s["target"] = True, round(target, 2)
+    if sec[t_in]:
+        gap = sec[t_in]["btc"] - target
+    pat = A.classify(W, t_in, t_out, side, entry, pnl, reason)
+    s["pattern"] = pat
+    s["can_test"] = bool(pat.get("kind"))
+    need = (float(rev[0]) * pat.get("btc_entry", 0) / 100.0) if rev and float(rev[0] or 0) > 0 else None
+    s["summary"] = story_text(tr, pat, t_in, gap, stop_at, need)
+    for t in range(max(0, t_in - 20), min(WINDOW, t_out + 21)):
+        r = sec[t]
+        if r:
+            s["path"].append([t, round(r["btc"], 2), A._bid(r, side), r[side.lower()]])
+    stake = float(tr.get("stake") or c["stake_usd"])
+    base = A.replay_hold(c, W, t_in, side, entry, stake)
+    s["whatifs"].append({"label": "Your settings now", "now": True, **base})
+    for cand in A.candidates(pat.get("kind"), c):
+        if cand["exit_only"]:
+            s["whatifs"].append({"label": cand["label"], "change": cand["change"],
+                                 **A.replay_hold({**c, **cand["change"]}, W, t_in, side, entry, stake)})
+    last = next((x for x in reversed(sec) if x), None)
+    if last is not None:
+        won = (side == "UP") == (last["btc"] >= target)
+        fee = stake * float(c.get("fee_pct") or 0) / 100.0
+        s["whatifs"].append({"label": "Held to the end of the round", "t_out": WINDOW, "exit": 1.0 if won else 0.0,
+                             "reason": "round ended (won)" if won else "round ended (lost)",
+                             "pnl": round(stake / entry * ((1.0 if won else 0.0) - entry) - fee, 2)})
+    return s
+
+
+def fix_view(uid: str, tid: str) -> Dict[str, Any]:
+    rep = None
+    try:
+        rep = json.loads((FIX_DIR / f"{re.sub(r'[^A-Za-z0-9_-]', '', uid)}.json").read_text())
+        if rep.get("id") != tid:
+            rep = None
+    except Exception:  # noqa: BLE001
+        pass
+    return {"running": FIX["running"] == uid and FIX["id"] == tid, "report": rep}
+
+
+async def run_fix(uid: str) -> None:
+    try:
+        rc = await run_lab_process("--fix", re.sub(r"[^A-Za-z0-9_-]", "", uid), quiet=uid != OWNER)
+        if rc != 0:
+            p = FIX_DIR / f"{re.sub(r'[^A-Za-z0-9_-]', '', uid)}.json"
+            p.write_text(json.dumps({"id": FIX["id"], "error": "The test stopped with an error. Try again later."}))
+    except Exception as e:  # noqa: BLE001
+        print(f"FIX failed: {e}", flush=True)
+    finally:
+        FIX["last"][uid] = time.time()
+        FIX["running"], FIX["id"] = None, None
 
 
 # ============================================================ US MARKETS ==
@@ -2459,13 +2761,15 @@ def markers_view(since: float) -> list:
     out = []
     for t in st["trades"][-60:]:
         if t["opened_at"] >= since:
-            out.append({"time": int(t["opened_at"]), "kind": "enter", "side": t["side"], "price": t["entry"]})
+            out.append({"time": int(t["opened_at"]), "kind": "enter", "side": t["side"], "price": t["entry"],
+                        "id": t.get("id")})
         if t["closed_at"] >= since:
             out.append({"time": int(t["closed_at"]), "kind": "exit", "side": t["side"],
-                        "price": t["exit"], "pnl": t["pnl"]})
+                        "price": t["exit"], "pnl": t["pnl"], "id": t.get("id")})
     p = st["position"]
     if p and p["opened_at"] >= since:
-        out.append({"time": int(p["opened_at"]), "kind": "enter", "side": p["side"], "price": p["entry"]})
+        out.append({"time": int(p["opened_at"]), "kind": "enter", "side": p["side"], "price": p["entry"],
+                    "id": p.get("id"), "open": True})
     return out
 
 
@@ -2517,7 +2821,7 @@ def build_state(since: Optional[int] = None, have_rev: str = "") -> Dict[str, An
     sk = streak_info(mode)
     rev = static_rev()
     out = {
-        "name": BOT_NAME, "version": "11.0", "server_time": now, "server_time_ms": int(now * 1000), "mode": mode,
+        "name": BOT_NAME, "version": "11.1", "server_time": now, "server_time_ms": int(now * 1000), "mode": mode,
         "btc_price": btc, "btc_raw": st["btc"], "basis": round(st["basis"], 2), "window_start": ws, "window_end": ws + WINDOW,
         "window_start_ms": ws * 1000, "window_end_ms": (ws + WINDOW) * 1000, "seconds_left": round(left, 3),
         "window_open": open_price, "open_source": st["open_source"], "partial": st["partial"],
@@ -2557,7 +2861,7 @@ def build_state(since: Optional[int] = None, have_rev: str = "") -> Dict[str, An
                  "streak": sk, "last10": sk["last10"]},
         "logs": sorted(st["logs"][:30] + st["logs_shared"][:30], reverse=True)[:30],
         "lab": {"status": st["lab_status"], "running": st["lab_running"]},
-        "me": me_view(),
+        "me": me_view(), "prefs": st["prefs"],
     }
     if have_rev != rev:  # first load, or the schema / presets changed
         out["schema"], out["preset_keys"] = SCHEMA_JSON, PRESET_KEYS
@@ -2910,6 +3214,98 @@ async def why(t: int, x_admin_token: str = Header(default="")):
     d = min(near, key=lambda x: abs(x["t"] - t))
     keys = {kk for g in d["gates"] if "fix" in g for kk in g["fix"]["set"]}
     return {"found": True, "decision": d, "holding": bool(st["position"]), "cfg": {k: cfg[k] for k in keys}}
+
+
+class TradeRef(BaseModel):
+    id: str
+
+
+class Prefs(BaseModel):
+    view: Optional[str] = None
+
+
+def _find_trade(tid: str) -> Optional[Dict[str, Any]]:
+    return next((dict(t) for t in reversed(st["trades"]) if t.get("id") == tid), None)
+
+
+@app.get("/trade/story")
+async def trade_story(id: str, x_admin_token: str = Header(default="")):
+    """One trade, explained: why it entered, what BTC and the odds did while it was held, why it sold, and what
+    other exit rules would have done with the exact same entry. Your own trades only."""
+    uid = who(x_admin_token)
+    async with as_user(uid):  # copy what we need, then do the file reading without holding up the engine
+        tr = _find_trade(id)
+        pos = st["position"]
+        is_open = tr is None and pos is not None and pos.get("id") == id
+        c = {**cfg, "live_trading": False}
+        buf = list(st["tick_buf"])
+    if is_open:
+        return {"open": True, "id": id, "note": "This trade is still open. Tap its result dot once it closes to see "
+                                                "the whole story."}
+    if tr is None or not tr.get("entry") or tr.get("window_start") is None:
+        raise HTTPException(status_code=404, detail="That trade isn't in your history any more.")
+    ws = int(tr["window_start"])
+    story = await asyncio.to_thread(lambda: build_story(tr, c, ticks_between(ws, ws + WINDOW, buf)))
+    story["fix"] = fix_view(uid, id)
+    return json.loads(json.dumps(story, default=str))
+
+
+@app.post("/trade/fix")
+async def trade_fix(body: TradeRef, x_admin_token: str = Header(default="")):
+    """Start 'Test a fix for moments like this' for one of your trades (takes a minute or two)."""
+    uid = who(x_admin_token)
+    if FIX["running"]:
+        if FIX["running"] == uid and FIX["id"] == body.id:
+            return {"status": "running"}
+        return {"status": "busy", "note": "Another test is running right now. Try again in a minute."}
+    if st["lab_running"] or st["community_running"]:
+        return {"status": "busy", "note": "The lab is running its regular check right now. Try again in a few minutes."}
+    if time.time() - FIX["last"].get(uid, 0) < 15:
+        return {"status": "busy", "note": "Give it a few seconds before the next test."}
+    async with as_user(uid):
+        tr = _find_trade(body.id)
+        c = {**cfg, "live_trading": False}
+        real = [{k: t.get(k) for k in ("id", "window_start", "opened_at", "closed_at", "side", "entry", "pnl", "reason",
+                                       "stake")}
+                for t in st["trades"][-600:] if t.get("entry") and "pnl" in t and t.get("window_start") is not None]
+        buf = list(st["tick_buf"])
+    if tr is None or not tr.get("entry") or tr.get("window_start") is None:
+        raise HTTPException(status_code=404, detail="That trade isn't in your history any more.")
+    ws = int(tr["window_start"])
+
+    def kind_now() -> Optional[str]:
+        W = A.window_from_ticks(ws, ticks_between(ws, ws + WINDOW, buf))
+        if W is None:
+            return None
+        return A.classify(W, round(tr["opened_at"] - ws), round(tr["closed_at"] - ws), tr["side"], float(tr["entry"]),
+                          float(tr["pnl"]), str(tr.get("reason", "")))["kind"]
+    kind = await asyncio.to_thread(kind_now)
+    if not kind:
+        return {"status": "error", "note": "This trade's round wasn't recorded second by second, so there's nothing to "
+                                           "compare it with."}
+    safe = re.sub(r"[^A-Za-z0-9_-]", "", uid)
+    FIX_DIR.mkdir(parents=True, exist_ok=True)
+    (FIX_DIR / f"{safe}.json").unlink(missing_ok=True)
+    keep = ("id", "window_start", "opened_at", "closed_at", "side", "entry", "pnl", "reason", "stake")
+    (FIX_DIR / f"{safe}.in.json").write_text(json.dumps(
+        {"trade": {k: tr.get(k) for k in keep}, "config": c, "real": real, "kind": kind}, default=str))
+    FIX["running"], FIX["id"] = uid, body.id
+    asyncio.create_task(run_fix(uid))
+    return {"status": "started", "kind": kind}
+
+
+@app.get("/trade/fix")
+async def trade_fix_status(id: str, x_admin_token: str = Header(default="")):
+    return fix_view(who(x_admin_token), id)
+
+
+@app.post("/prefs")
+@per_user
+async def set_prefs(body: Prefs, x_admin_token: str = Header(default="")):
+    """Dashboard preferences for your account (Simple or Pro view)."""
+    st["prefs"] = clean_prefs(dump(body), st["prefs"])
+    save_state()
+    return {"prefs": st["prefs"]}
 
 
 @app.post("/cashout")

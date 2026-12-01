@@ -8,7 +8,11 @@ A 24/7 scalping desk for Polymarket's 5-minute Bitcoin Up/Down rounds. Runs on R
   follow BTC, replays the recorded market through your settings, the presets and one-change variants, and suggests a
   combination that beat your settings on both older and newer data (Log tab, "Lab report").
 - `backtest.py` - the replay engine the lab uses (`python backtest.py --ticks ticks.jsonl`).
-- `index.html` - the dashboard.
+- `autopsy.py` - what happened in one trade: tap a trade dot on the chart for its story (why it bought, what BTC
+  and the odds did, why it sold, what other selling rules would have done). "Test a fix for moments like this" runs
+  `lab.py DATA_DIR --fix <account>` and only offers a change that helps trades like it AND wins on all recorded rounds.
+- `index.html` - the dashboard. Simple view (new accounts) or Pro view (everything); the ? button explains anything
+  you tap in plain English.
 
 Live trading uses the Polymarket US exchange (`polymarket-us` SDK) and is always OFF after a restart.
 Railway variables: `ADMIN_TOKEN`, `TERRY_API_KEY`, `POLYMARKET_KEY_ID`, `POLYMARKET_SECRET_KEY`, `DATA_DIR=/data`.

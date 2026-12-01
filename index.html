@@ -281,6 +281,50 @@ body.locked #app{display:none}
 .tgl:disabled{opacity:.5;cursor:wait}
 .btn.rm{min-height:40px;color:var(--dn);border-color:rgba(255,107,107,.5)}
 .pre .del.shr{color:var(--up);border-color:var(--up)}.tagsh{display:inline-block;margin-left:6px;padding:1px 6px;border:1px solid var(--ln2);border-radius:6px;font-size:10px;font-weight:600;vertical-align:middle;opacity:.85}
+/* Simple / Pro view */
+.hb{flex-wrap:wrap;justify-content:flex-end}
+.vw button{padding:4px 11px}.vw button[aria-pressed=true]{background:#223452;color:var(--tx)}
+[data-theme=vice] .vw button[aria-pressed=true]{background:#ff3d9a;color:#1a0420}
+.simple .pro-only,.simple #chS,.simple #scalpBtn,.simple #veto,.simple #gear,.simple #sliders .num{display:none!important}.simple-only{display:none}.simple .simple-only{display:block}
+.slnote{font-size:12px;color:var(--mu);margin:4px 0 8px}
+/* Explain mode: tap anything to learn what it means */
+.hbtn{font:800 16px var(--ui);justify-content:center;min-width:40px}.hbtn[aria-pressed=true]{background:var(--sk);border-color:var(--sk);color:#08101c}
+body.explain [data-tip]{outline:1px dashed rgba(106,168,255,.6);outline-offset:2px;cursor:help}
+body.explain [data-tip] *,body.explain [data-tip]:disabled{pointer-events:none}
+body.explain [data-tip]:hover::after{display:none}
+body.explain .tipOn{outline:2px solid var(--sk);outline-offset:2px}
+#explainBar{position:fixed;left:0;right:0;top:0;z-index:85;display:flex;align-items:center;justify-content:center;gap:12px;padding:8px 14px calc(8px);padding-top:calc(8px + env(safe-area-inset-top));background:var(--sk);color:#08101c;font:700 13px var(--ui)}
+#explainBar[hidden]{display:none}#explainBar .btn{min-height:34px;background:#08101c;color:var(--tx);border-color:#08101c}
+#tipBox{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:90;max-width:520px;margin:0 auto;background:var(--pn);border:1px solid var(--sk);border-radius:14px;padding:14px 16px;box-shadow:0 14px 44px rgba(0,0,0,.6);font:500 15px/1.5 var(--ui);color:var(--tx)}
+#tipBox[hidden]{display:none}#tipBox h4{margin:0 0 4px;font:800 15px var(--ui)}#tipBox p{margin:0}#tipBox .more{margin-top:8px;color:var(--mu);font-size:13px}
+#tipBox .row{justify-content:flex-end;margin-top:12px}
+[data-tip]:hover::after{white-space:pre-line}
+/* trade story */
+.sheet.story{max-width:580px;padding:18px}
+.sth{display:flex;align-items:center;gap:10px}.sth h2{margin:0;display:flex;align-items:center;gap:8px;font:800 17px var(--ui);min-width:0}
+.sth .res{margin-left:auto;font:700 20px var(--mono)}
+.pat{display:inline-block;margin:12px 0 0;padding:4px 11px;border-radius:99px;border:1px solid rgba(242,184,75,.55);font:700 12px var(--ui);color:var(--am)}
+.patx{margin:6px 0 0;font-size:13px;color:var(--mu);line-height:1.45}
+.sum p{margin:9px 0;font-size:14.5px;line-height:1.55}
+#stCv{width:100%;height:220px;display:block;margin:12px 0 4px;border:1px solid var(--ln);border-radius:10px;background:var(--pn2)}
+.stleg{font-size:12px;color:var(--mu);line-height:1.45}
+.story h4{margin:18px 0 4px;font:800 14px var(--ui)}
+.story .dl dd{word-break:normal}
+.why2{font-size:13px;color:var(--mu);line-height:1.5;margin:4px 0 0}
+.wi{width:100%;border-collapse:collapse;font-size:13px;margin-top:4px}.wi th,.wi td{padding:8px 4px;border-bottom:1px solid var(--ln);text-align:left;vertical-align:top}
+.wi th{color:var(--mu);font-weight:600}.wi .n{text-align:right;font-family:var(--mono);white-space:nowrap}.wi tr.now td{font-weight:700}
+.wi td small{display:block;color:var(--mu);font-size:11.5px;font-weight:500;margin-top:2px}
+.fixb{margin-top:16px;padding-top:14px;border-top:1px solid var(--ln)}.fixb .btn.pri{width:100%;justify-content:center;min-height:44px}
+.fixb p{font-size:13px;line-height:1.5}
+.verdict{margin:12px 0;padding:12px 14px;border-radius:10px;border:1px solid var(--ln2);background:var(--pn2);font-size:14px;line-height:1.55}
+.verdict.good{border-color:var(--up)}.verdict .btn{margin-top:10px}
+.bar{height:4px;border-radius:99px;background:var(--ln);overflow:hidden;margin:10px 0}.bar i{display:block;height:100%;width:35%;background:var(--sk);border-radius:99px;animation:bar 1.4s ease-in-out infinite}
+@keyframes bar{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
+[data-theme=vice] .sheet.story{border-color:#ff3d9a88;box-shadow:0 0 40px #ff3d9a33}
+[data-theme=vice] .btn.pri{background:linear-gradient(135deg,#ff3d9a,#ff8a4d);border-color:transparent;color:#1a0630}
+.fxl{list-style:none;margin:8px 0 0;padding:0}.fxl li{padding:10px 0;border-bottom:1px solid var(--ln)}.fxl .h{display:flex;justify-content:space-between;gap:10px;font-weight:700;font-size:14px}
+.fxl .h span:last-child{flex:none;font-size:12px;color:var(--mu)}.fxl .h .ok{color:var(--up)}.fxl .g{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:4px;font-size:12.5px;color:var(--mu)}.fxl .g b{font-family:var(--mono);font-weight:600}
+.story .dl dd{font-family:var(--ui);word-break:normal}
 </style></head><body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
@@ -315,21 +359,21 @@ body.locked #app{display:none}
 <div class="grow"></div>
 <span class="pill" id="bal" style="display:none"></span><span class="pill" id="conn">Connecting</span>
 <button class="mode" id="modeSw"><span id="modeTxt">PAPER</span></button>
-<div class="hb"><div class="acct" id="acctWrap" hidden><button class="btn acctBtn" id="acctBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="acctMenu"><svg class="ic"><use href="#i-user"/></svg><span id="acctName">Account</span></button>
+<div class="hb"><div class="tg vw" id="viewSw" role="group" aria-label="View"><button type="button" data-v="simple" aria-pressed="false">Simple</button><button type="button" data-v="pro" aria-pressed="false">Pro</button></div><div class="acct" id="acctWrap" hidden><button class="btn acctBtn" id="acctBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="acctMenu"><svg class="ic"><use href="#i-user"/></svg><span id="acctName">Account</span></button>
 <div class="acctMenu" id="acctMenu" role="menu" hidden><div class="amh">Signed in as<b id="amName"></b><span id="amRole"></span></div><button role="menuitem" id="amTerms"><svg class="ic"><use href="#i-doc"/></svg>Terms</button><button role="menuitem" id="amOut"><svg class="ic"><use href="#i-out"/></svg>Log out</button></div></div>
-<button class="btn ico" id="themeBtn" title="Switch look" aria-label="Switch look"><svg class="ic"><use href="#i-theme"/></svg></button>
-<button class="btn ico" id="gear" title="Connection settings" aria-label="Connection settings"><svg class="ic"><use href="#i-gear"/></svg></button></div>
+<button class="btn ico hbtn" id="helpBtn" type="button" aria-label="Explain what things mean" aria-pressed="false">?</button><button class="btn ico" id="themeBtn" title="Switch look" aria-label="Switch look"><svg class="ic"><use href="#i-theme"/></svg></button>
+<button class="btn ico pro-only" id="gear" title="Connection settings" aria-label="Connection settings"><svg class="ic"><use href="#i-gear"/></svg></button></div>
 </header>
 <div class="pnl" id="pnl" aria-live="polite"><div class="pl"><small>Winston is</small><b id="pnlBig">Up $0</b><span id="pnlSub"></span></div><div class="pr"><small>Today</small><b id="pnlDay">$0</b></div></div>
-<div class="strip" id="strip"></div>
+<div class="strip pro-only" id="strip"></div>
 <div class="banner" id="banner">Live mode is on. Orders use real money on your Polymarket account.</div>
 <div class="m">
 <div class="card chartc">
-<div class="row sp"><h3 style="margin:0">BTC vs price to beat</h3><div class="row"><div class="tg" id="mode"><button data-m="glide" class="on">Line</button><button data-m="candle">Candles</button></div><div class="tg" id="zoom"><button data-z="300" class="on">5m</button><button data-z="120">2m</button><button data-z="60">1m</button><button data-z="30">30s</button></div><select id="ci" class="btn" aria-label="Candle size"><option value="0" selected>Auto</option><option value="1">1s</option><option value="2">2s</option><option value="5">5s</option><option value="10">10s</option><option value="15">15s</option><option value="30">30s</option></select></div></div>
-<div class="chips"><span class="chip t" id="chT">Target –</span><span class="chip" id="chB">BTC –</span><span class="chip" id="chG">Gap –</span><span class="chip" id="chW">–</span><span class="chip" id="chS">Slope –</span></div>
+<div class="row sp"><h3 style="margin:0">BTC vs price to beat</h3><div class="row"><div class="tg pro-only" id="mode"><button data-m="glide" class="on">Line</button><button data-m="candle">Candles</button></div><div class="tg" id="zoom"><button data-z="300" class="on">5m</button><button data-z="120">2m</button><button data-z="60">1m</button><button data-z="30">30s</button></div><select id="ci" class="btn pro-only" aria-label="Candle size"><option value="0" selected>Auto</option><option value="1">1s</option><option value="2">2s</option><option value="5">5s</option><option value="10">10s</option><option value="15">15s</option><option value="30">30s</option></select></div></div>
+<div class="chips"><span class="chip t" id="chT">Target –</span><span class="chip" id="chB">BTC –</span><span class="chip" id="chG">Gap –</span><span class="chip" id="chW">–</span><span class="chip pro-only" id="chS">Slope –</span></div>
 <div class="cvw" id="cvw"><canvas id="cv"></canvas><button class="live" id="liveBtn">Back to live</button><div class="why" id="why" hidden></div></div>
-<div class="hint" id="whyHint">Tap or click anywhere on the chart to see what Winston decided at that second.</div>
-<div class="hint" style="margin-top:8px">The shaded band is where Winston may enter. Ctrl or Shift + scroll over the chart to zoom.</div>
+<div class="hint" id="whyHint">Tap a trade dot to see the whole story of that trade. Tap anywhere else to see what Winston decided at that second.</div>
+<div class="hint pro-only" style="margin-top:8px">The shaded band is where Winston may enter. Ctrl or Shift + scroll over the chart to zoom.</div>
 </div>
 <div class="deck">
 <div class="card clock"><div class="ringw"><svg viewBox="0 0 120 120" aria-hidden="true"><circle class="rt" cx="60" cy="60" r="52"/><circle class="rp" id="ring" cx="60" cy="60" r="52" transform="rotate(-90 60 60)"/></svg><div class="cd" id="cd">5:00</div></div><div><div class="cdt">Current round</div><div class="cdl" id="cdl">Round closes</div></div></div>
@@ -338,20 +382,20 @@ body.locked #app{display:none}
 <div class="buys"><button class="buy u" id="buyUp">Buy Up</button><button class="buy d" id="buyDown">Buy Down</button></div>
 <div id="pos"></div>
 <button class="cash" id="cash" style="margin-top:8px" disabled>Cash out</button>
-<div class="say"><svg class="ic"><use href="#i-radio"/></svg><div><b>Terry</b> <span id="sayT">…</span></div></div>
-<div class="say"><svg class="ic"><use href="#i-cpu"/></svg><div><b>Winston</b> <span id="sayW">…</span></div></div>
+<div class="say" id="sayTerry"><svg class="ic"><use href="#i-radio"/></svg><div><b>Terry</b> <span id="sayT">…</span></div></div>
+<div class="say" id="sayWin"><svg class="ic"><use href="#i-cpu"/></svg><div><b>Winston</b> <span id="sayW">…</span></div></div>
 </div></div>
 <div class="card tabsc">
-<div class="tabs" id="tabs"><button data-t="ctl" class="on"><svg class="ic"><use href="#i-sliders"/></svg>Controls</button><button data-t="pro"><svg class="ic"><use href="#i-chart"/></svg>Pro chart</button><button data-t="trd"><svg class="ic"><use href="#i-wallet"/></svg>Trades</button><button data-t="str"><svg class="ic"><use href="#i-award"/></svg>Streaks</button><button data-t="brn"><svg class="ic"><use href="#i-cpu"/></svg>Signals</button><button data-t="log"><svg class="ic"><use href="#i-list"/></svg>Log</button><button data-t="usr" id="tabUsr" hidden><svg class="ic"><use href="#i-users"/></svg>Users</button></div>
+<div class="tabs" id="tabs"><button data-t="ctl" class="on"><svg class="ic"><use href="#i-sliders"/></svg>Controls</button><button data-t="pro" class="pro-only"><svg class="ic"><use href="#i-chart"/></svg>Pro chart</button><button data-t="trd"><svg class="ic"><use href="#i-wallet"/></svg>Trades</button><button data-t="str" class="pro-only"><svg class="ic"><use href="#i-award"/></svg>Streaks</button><button data-t="brn" class="pro-only"><svg class="ic"><use href="#i-cpu"/></svg>Signals</button><button data-t="log" class="pro-only"><svg class="ic"><use href="#i-list"/></svg>Log</button><button data-t="usr" id="tabUsr" hidden><svg class="ic"><use href="#i-users"/></svg>Users</button></div>
 <div class="pane on" id="p_ctl">
-<div class="mu" style="font-size:12px">Presets set every control at once. The highlighted one matches your current settings.</div>
+<div class="mu pro-only" style="font-size:12px">Presets set every control at once. The highlighted one matches your current settings.</div><div class="mu simple-only" style="font-size:13px">Pick a style. Each one sets all of Winston's settings at once. The highlighted one is in use now.</div>
 <div class="pre" id="pre"></div>
-<div class="row svrow"><input id="svName" maxlength="24" placeholder="Name this setup (e.g. Aggressive)" autocomplete="off"><button class="btn" id="svPre">Save current settings</button></div>
-<div class="row"><button class="btn" id="pause">Pause</button><button class="btn" id="veto">Veto</button><button class="btn" id="scalpBtn">Fixed target</button><span class="mu" style="font-size:12px" id="liveInfo"></span></div>
-<div class="seg" id="seg"><button data-src="smart">Smart</button><button data-src="terrycalls">Terry only</button><button data-src="momentum">Momentum</button></div>
-<h3 style="margin-top:8px">Entry checklist <span class="mu" style="font-weight:500">(every line must pass before Winston buys)</span></h3><div class="gate" id="gate"></div>
+<div class="row svrow pro-only"><input id="svName" maxlength="24" placeholder="Name this setup (e.g. Aggressive)" autocomplete="off"><button class="btn" id="svPre">Save current settings</button></div>
+<div class="row"><button class="btn" id="pause">Pause</button><button class="btn pro-only" id="veto">Veto</button><button class="btn pro-only" id="scalpBtn">Fixed target</button><span class="mu" style="font-size:12px" id="liveInfo"></span></div>
+<div class="seg pro-only" id="seg"><button data-src="smart">Smart</button><button data-src="terrycalls">Terry only</button><button data-src="momentum">Momentum</button></div>
+<h3 class="pro-only" style="margin-top:8px">Entry checklist <span class="mu" style="font-weight:500">(every line must pass before Winston buys)</span></h3><div class="gate pro-only" id="gate"></div>
 <div id="sliders"></div>
-<div class="mu" style="font-size:11px">Type any exact number in the boxes. The bot server may clamp a value to its safe range.</div>
+<div class="mu pro-only" style="font-size:11px">Type any exact number in the boxes. The bot server may clamp a value to its safe range.</div>
 </div>
 <div class="pane" id="p_pro"><div class="row sp"><div class="tg" id="ptf"><button data-g="60">1m</button><button data-g="300" class="on">5m</button><button data-g="900">15m</button><button data-g="3600">1h</button></div><span class="hint">Drag to pan, pinch or scroll to zoom, double-tap to reset. Hover for OHLC.</span></div><div class="cvw" style="height:470px;margin-top:8px"><canvas id="pc"></canvas></div></div>
 <div class="pane" id="p_trd"><div class="tw"><table><thead><tr><th>Closed</th><th>Mode</th><th>Side</th><th>In → out</th><th>Why</th><th style="text-align:right">Profit</th></tr></thead><tbody id="ledger"></tbody></table></div><div class="mu" id="noT" style="padding:10px 2px">No trades yet.</div></div>
@@ -370,7 +414,10 @@ body.locked #app{display:none}
 <div id="lmWarn" style="color:var(--am);font-size:13px;margin-bottom:8px"></div>
 <label class="row" style="font-size:13px"><input type="checkbox" id="lmCheck"> I understand this uses real money and I could lose it.</label>
 <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" id="lmCancel">Cancel</button><button class="btn dg" id="lmGo" disabled>Go live</button></div></div></div>
-<div class="modal" id="tradeModal"><div class="sheet"><div class="row sp"><h2 id="tmTitle" style="margin:0"></h2><button class="btn" id="tmClose">Close</button></div><dl class="dl" id="tmBody"></dl></div></div>
+<div class="modal" id="tradeModal"><div class="sheet"><div class="row sp"><h2 id="tmTitle" style="margin:0"></h2><button class="btn" id="tmClose">Close</button></div><dl class="dl" id="tmBody"></dl><div class="row" style="justify-content:flex-end"><button class="btn pri" id="tmStory">See what happened</button></div></div></div>
+<div class="modal" id="storyModal"><div class="sheet story" role="dialog" aria-modal="true" aria-labelledby="stTitle"><div class="sth"><h2 id="stTitle">Trade</h2><b class="res" id="stRes"></b><button class="btn" id="stClose">Close</button></div><div id="stBody"></div></div></div>
+<div id="explainBar" hidden><span>Explain mode: tap anything to see what it means.</span><button class="btn" id="explainDone" type="button">Done</button></div>
+<div id="tipBox" role="dialog" aria-live="polite" hidden></div>
 <div class="modal" id="setModal"><div class="sheet"><h2>Connection</h2>
 <div class="mu" style="font-size:12px;margin-bottom:6px">Backend URL (leave as-is when this page is served by the bot)</div><input type="text" id="apiIn" autocomplete="off">
 <div class="mu" style="font-size:12px;margin:12px 0 6px">Owner key (the bot's ADMIN_TOKEN)</div><input type="password" id="tokIn" autocomplete="off">
@@ -409,7 +456,7 @@ const ssGet=k=>{try{return sessionStorage.getItem(k)}catch(e){return null}},ssSe
 let API=(lsGet("deskApi")||window.location.origin).replace(/\/+$/,""),TOKEN=ssGet("deskToken")||lsGet("deskToken")||"";
 let AUTH=false,ME=null,TERMS=null,KEYTRY=false,TACC=0;
 const errMsg=d=>{const x=d&&(d.detail||d.message);return Array.isArray(x)?x.map(e=>e&&e.msg||String(e)).join(". "):x};
-let SC=null,CV=0,S=null,offset=0,busy=false,built=false,activeSl=null,lastClosed=null,lastBtc=0;
+let VIEW=null,VIEWT=0,SC=null,CV=0,S=null,offset=0,busy=false,built=false,activeSl=null,lastClosed=null,lastBtc=0;
 const usd=x=>(x<0?"-":"+")+"$"+Math.abs(x).toFixed(2),plain=x=>"$"+Number(x).toFixed(2),money=x=>"$"+Number(x).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
 const pct=p=>p==null?"–":Math.round(p*100)+"%",cls=x=>x>=0?"up":"dn";
 const clock=t=>new Date(t*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"});
@@ -453,7 +500,7 @@ const noEmoji=s=>String(s==null?"":s).replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{2
 const cv=$("cv"),cx=cv.getContext("2d");
 const CL={up:"#3ddc97",dn:"#ff6b6b",am:"#f2b84b",sk:"#6aa8ff",mu:"#8b97ab",tx:"#e8e6df",bg:"#0b1018"};
 const MONO='"JetBrains Mono",ui-monospace,monospace';
-let GX=null,WHYT=0,CM="glide",CI=0,ZOOM=300,PAN=0,H=[],OH=[],LV=[],tail=null,tailTo=null,rng=null,rngWs=null,MX=null,MY=null,lastF=performance.now(),sockT=0;
+let MKH=[],GX=null,WHYT=0,CM="glide",CI=0,ZOOM=300,PAN=0,H=[],OH=[],LV=[],tail=null,tailTo=null,rng=null,rngWs=null,MX=null,MY=null,lastF=performance.now(),sockT=0;
 function sizeCv(){const r=cv.getBoundingClientRect(),d=Math.min(devicePixelRatio||1,2);if(cv.width!==Math.round(r.width*d)||cv.height!==Math.round(r.height*d)){cv.width=Math.round(r.width*d);cv.height=Math.round(r.height*d)}return d}
 function nearest(pts,t){let v=pts.length?pts[0].v:0;for(const p of pts){if(p.t<=t)v=p.v;else break}return v}
 /* Fritsch-Carlson tangents: smooth like Polymarket's line, never overshoots the data */
@@ -488,7 +535,7 @@ function draw(){
  const pad=Math.max((hi-lo)*.16,o*.00012);lo-=pad;hi+=pad;
  if(!rng||rngWs!==ws){rng={lo,hi};rngWs=ws}else{rng.lo+=(lo-rng.lo)*k2;rng.hi+=(hi-rng.hi)*k2}
  const P={l:10*d,r:96*d,t:14*d,b:24*d},av=Hh-P.t-P.b,ph=av*.72,ot=P.t+ph+14*d,oh=av-ph-14*d,pw=W-P.l-P.r,X=t=>P.l+(t-t0)/(t1-t0)*pw,Y=v=>P.t+(rng.hi-v)/(rng.hi-rng.lo)*ph;GX={l:P.l,pw,t0,t1,d};
- cx.clearRect(0,0,W,Hh);cx.font=(10*d)+"px "+MONO;cx.textBaseline="middle";
+ cx.clearRect(0,0,W,Hh);MKH=[];cx.font=(10*d)+"px "+MONO;cx.textBaseline="middle";
  /* entry window band: where the bot is allowed to open a trade */
  const bx0=Math.max(P.l,X(ws+cf.entry_min_sec)),bx1=Math.min(P.l+pw,X(ws+cf.entry_max_sec));
  if(bx1>bx0){cx.fillStyle="rgba(106,168,255,.07)";cx.fillRect(bx0,P.t,bx1-bx0,ot+oh-P.t);cx.fillStyle="rgba(139,151,171,.9)";cx.textAlign="left";cx.fillText("Entry window",bx0+6*d,P.t+9*d)}
@@ -521,7 +568,7 @@ function draw(){
     cx.beginPath();cx.moveTo(x,Y(c.h));cx.lineTo(x,Y(c.l));cx.stroke();
     const y1=Y(Math.max(c.o,c.c)),y2=Y(Math.min(c.o,c.c));cx.fillRect(x-bw/2,y1,bw,Math.max(2*d,y2-y1))}}
   TG.push([Y(l.v),l.v>=o?CL.up:CL.dn,"Now "+Math.round(l.v).toLocaleString()]);
-  (S.markers||[]).forEach(mk=>{if(mk.time<ws)return;const x=X(mk.time),y=Y(nearest(pts,mk.time)),en=mk.kind==="enter",col=en?(mk.side==="UP"?CL.up:CL.dn):CL.am;
+  (S.markers||[]).forEach(mk=>{if(mk.time<ws)return;const x=X(mk.time),y=Y(nearest(pts,mk.time)),en=mk.kind==="enter",col=en?(mk.side==="UP"?CL.up:CL.dn):CL.am;MKH.push([x,y,mk.id]);
    cx.fillStyle=col;cx.strokeStyle=CL.bg;cx.lineWidth=1.5*d;cx.beginPath();
    if(en){const s=mk.side==="UP"?1:-1;cx.moveTo(x,y-s*4*d);cx.lineTo(x-6*d,y+s*9*d);cx.lineTo(x+6*d,y+s*9*d);cx.closePath()}else cx.arc(x,y,5*d,0,7);cx.stroke();cx.fill();
    cx.font="600 "+(9.5*d)+"px "+MONO;cx.textAlign="center";cx.fillText(en?(mk.side==="UP"?"Up ":"Down ")+Math.round(mk.price*100)+"%":usd(mk.pnl||0),x,y-(en&&mk.side==="DOWN"?-22*d:15*d))})}
@@ -535,7 +582,7 @@ function draw(){
   cx.strokeStyle="rgba(232,230,223,.2)";cx.setLineDash([4*d,4*d]);cx.beginPath();cx.moveTo(P.l,YO(50));cx.lineTo(P.l+pw,YO(50));cx.stroke();cx.setLineDash([]);
   const lv=op[op.length-1].v,col=lv>=50?CL.up:CL.dn,OP=op.map(p=>[X(p.t),YO(p.v)]),OM=mono(OP);
   cx.strokeStyle=col;cx.lineWidth=2*d;cx.lineJoin="round";cx.beginPath();trace(OP,OM,true);cx.stroke();
-  (S.markers||[]).forEach(mk=>{if(mk.time<ws||mk.price==null)return;const u=mk.side==="UP"?mk.price*100:100-mk.price*100,en=mk.kind==="enter";cx.fillStyle=en?(mk.side==="UP"?CL.up:CL.dn):CL.am;cx.strokeStyle=CL.bg;cx.lineWidth=1.5*d;cx.beginPath();cx.arc(X(mk.time),YO(u),4.5*d,0,7);cx.stroke();cx.fill()});
+  (S.markers||[]).forEach(mk=>{if(mk.time<ws||mk.price==null)return;const u=mk.side==="UP"?mk.price*100:100-mk.price*100,en=mk.kind==="enter";MKH.push([X(mk.time),YO(u),mk.id]);cx.fillStyle=en?(mk.side==="UP"?CL.up:CL.dn):CL.am;cx.strokeStyle=CL.bg;cx.lineWidth=1.5*d;cx.beginPath();cx.arc(X(mk.time),YO(u),4.5*d,0,7);cx.stroke();cx.fill()});
   cx.restore();
   TG.push([YO(lv),col,"Up "+lv.toFixed(0)+"% Down "+(100-lv).toFixed(0)+"%",1])}
  /* axis tags, nudged apart so they never overlap */
@@ -552,7 +599,7 @@ function setZoom(i){ZI=Math.max(0,Math.min(3,i));ZOOM=ZS[ZI];document.querySelec
 document.querySelectorAll("#zoom button").forEach(b=>b.onclick=()=>setZoom(ZS.indexOf(+b.dataset.z)));
 cv.addEventListener("wheel",e=>{if(!e.ctrlKey&&!e.shiftKey)return;e.preventDefault();setZoom(ZI+(e.deltaY<0?1:-1))},{passive:false});
 const PT=new Map();let g0=null,gz=null,tapT=0;
-function cvPos(e){const r=cv.getBoundingClientRect();MX=e.clientX-r.left;MY=e.clientY-r.top}
+function cvPos(e){const r=cv.getBoundingClientRect();MX=e.clientX-r.left;MY=e.clientY-r.top;if(e.pointerType==="mouse")cv.style.cursor=hitMk(e.clientX,e.clientY)?"pointer":""}
 let tap0=null;cv.addEventListener("pointerdown",e=>{try{cv.setPointerCapture(e.pointerId)}catch(x){}PT.set(e.pointerId,{x:e.clientX,y:e.clientY});tap0=PT.size===1?{x:e.clientX,y:e.clientY,t:Date.now()}:null;
  if(PT.size===2){const [a,b]=[...PT.values()];gz={d:Math.hypot(a.x-b.x,a.y-b.y),i:ZI};g0=null}else{g0={x:e.clientX,p:PAN};gz=null;cvPos(e);
  const n=Date.now();if(n-tapT<320){PAN=0;setZoom(0)}tapT=n}});
@@ -560,7 +607,9 @@ cv.addEventListener("pointermove",e=>{const p=PT.get(e.pointerId);if(p){p.x=e.cl
  if(PT.size>=2&&gz){const [a,b]=[...PT.values()],r=Math.hypot(a.x-b.x,a.y-b.y)/gz.d;setZoom(gz.i+(r>1?Math.floor(Math.log(r)/Math.log(1.35)):Math.ceil(Math.log(r)/Math.log(1.35))));return}
  if(g0&&e.pointerType!=="mouse"||g0&&(e.buttons&1)){const w=cv.getBoundingClientRect().width-106;if(ZOOM<300)PAN=g0.p+(e.clientX-g0.x)/w*ZOOM}
  cvPos(e)});
-const cvUp=e=>{if(e.type==="pointerup"&&tap0&&PT.size===1&&Math.hypot(e.clientX-tap0.x,e.clientY-tap0.y)<8&&Date.now()-tap0.t<450&&!(e.pointerType==="mouse"&&e.button))whyAt(e.clientX);tap0=null;PT.delete(e.pointerId);if(PT.size<2)gz=null;if(!PT.size){g0=null;if(e.pointerType!=="mouse")MX=null}};
+function hitMk(x0,y0){if(!GX||!MKH.length)return null;const r=cv.getBoundingClientRect(),x=(x0-r.left)*GX.d,y=(y0-r.top)*GX.d;let best=null,bd=24*GX.d;
+ for(const [mx,my,id] of MKH){const dd=Math.hypot(mx-x,my-y);if(id&&dd<bd){bd=dd;best=id}}return best}
+const cvUp=e=>{if(e.type==="pointerup"&&tap0&&PT.size===1&&Math.hypot(e.clientX-tap0.x,e.clientY-tap0.y)<8&&Date.now()-tap0.t<450&&!(e.pointerType==="mouse"&&e.button)){const id=hitMk(e.clientX,e.clientY);if(id)openStory(id);else whyAt(e.clientX)}tap0=null;PT.delete(e.pointerId);if(PT.size<2)gz=null;if(!PT.size){g0=null;if(e.pointerType!=="mouse")MX=null}};
 cv.addEventListener("pointerup",cvUp);cv.addEventListener("pointercancel",cvUp);cv.onmouseleave=()=>MX=null;
 $("liveBtn").onclick=()=>{PAN=0;setZoom(0)};
 function feedChart(s){H=(s.history||[]).map(p=>({t:p[0],v:p[1]}));OH=(s.odds_history||[]).map(p=>({t:p[0],v:p[1]}));
@@ -575,13 +624,18 @@ cbConnect();
 const fmtV=(f,v,st)=>{v=+v;switch(f){case"p0":return v.toFixed(0)+"%";case"p1":return v.toFixed(1)+"%";case"p3":return v.toFixed(3)+"%";case"f0":return Math.round(v*100)+"%";case"pt":return (v*100).toFixed(st<.01?1:0)+" pts";case"s0":return v.toFixed(0)+"s";case"s1":return v.toFixed(1)+"s";case"usd":return "$"+v.toFixed(0);case"int":return v.toFixed(0);default:return String(v)}};
 let SCH=[];
 async function sendCfg(k,v){try{const r=await post("/config",{[k]:v});CV=Math.max(CV,r.config_version||0)}catch(e){toast(e.message,true)}activeSl=null}
+const SIMPLE_KEYS=["stake_usd","take_profit","stop_loss","max_trades_per_window"],isSimple=c=>"simple" in c?c.simple:SIMPLE_KEYS.includes(c.key);
+const slTip=c=>(c.easy||c.help||"")+(VIEW!=="simple"&&c.easy&&c.help?"\n\nIn detail: "+c.help:"");
 function buildSl(s){
- SCH=s.schema||[];let h="",g=null;
- for(const c of SCH){
+ SCH=s.schema||[];let h="",g=null;const simple=VIEW==="simple",one=c=>c.kind==="bool"
+  ?`<div class="sl" data-tip="${esc(slTip(c))}"><label class="swl"><span>${esc(c.label)}</span><input type="checkbox" class="sw" id="s_${c.key}"></label></div>`
+  :`<div class="sl" data-tip="${esc(slTip(c))}"><label><span>${esc(c.label)}</span><b id="v_${c.key}"></b></label><div class="row" style="flex-wrap:nowrap;gap:6px"><input type="range" id="s_${c.key}" min="${c.min}" max="${c.max}" step="${c.step}"><input type="number" class="num" id="n_${c.key}" step="${c.step}"></div></div>`;
+ if(simple){const main=SCH.filter(isSimple).sort((a,b)=>SIMPLE_KEYS.indexOf(a.key)-SIMPLE_KEYS.indexOf(b.key));SCH=main;
+  h=`<h3 style="margin:14px 0 2px">Main settings</h3><div class="slnote">The ${main.length} settings most people change. Switch to Pro (top of the page) to see all ${(s.schema||[]).length}.</div><div class="sls">`+main.map(one).join("")+"</div>"}
+ else{for(const c of SCH){
   if(c.group!==g){if(g!==null)h+="</div></details>";g=c.group;h+=`<details class="grp"${/Signal|Exits/.test(g)?" open":""}><summary>${esc(g)}</summary><div class="sls">`}
-  if(c.kind==="bool")h+=`<div class="sl" data-tip="${esc(c.help)}"><label class="swl"><span>${esc(c.label)}</span><input type="checkbox" class="sw" id="s_${c.key}"></label></div>`;
-  else h+=`<div class="sl" data-tip="${esc(c.help)}"><label><span>${esc(c.label)}</span><b id="v_${c.key}"></b></label><div class="row" style="flex-wrap:nowrap;gap:6px"><input type="range" id="s_${c.key}" min="${c.min}" max="${c.max}" step="${c.step}"><input type="number" class="num" id="n_${c.key}" step="${c.step}"></div></div>`}
- if(g!==null)h+="</div></details>";
+  h+=one(c)}
+ if(g!==null)h+="</div></details>"}
  $("sliders").innerHTML=h;
  for(const c of SCH){const k=c.key,r=$("s_"+k);if(!r)continue;
   if(c.kind==="bool"){r.onchange=()=>sendCfg(k,r.checked);continue}
@@ -688,8 +742,96 @@ function openTrade(t){
  ["BTC at open",n(t.btc_open)],["BTC at entry",n(t.btc_at_entry)],["BTC at exit",n(t.btc_at_exit)],["Move at entry",(t.move_pct_at_entry>=0?"+":"")+t.move_pct_at_entry+"%"],
  ["Signal",esc(t.signal_source)+(t.confidence!=null?" · "+t.confidence+"%":"")],["Price source",esc(t.price_source)],["Market",esc(t.slug)]];
  if(t.order_id)r.push(["Entry order",esc(t.order_id)]);if(t.close_order_id)r.push(["Exit order",esc(t.close_order_id)]);
- $("tmBody").innerHTML=r.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join("");$("tradeModal").classList.add("show")}
+ $("tmBody").innerHTML=r.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join("");$("tmStory").hidden=!t.id;$("tmStory").onclick=()=>{$("tradeModal").classList.remove("show");openStory(t.id)};$("tradeModal").classList.add("show")}
 $("tmClose").onclick=()=>$("tradeModal").classList.remove("show");
+/* ===== trade story: tap a trade dot (or "See what happened" in Trades) ===== */
+let STY=null,FIXP=0;
+const mmss=t=>{t=Math.max(0,Math.round(t));return Math.floor(t/60)+":"+String(t%60).padStart(2,"0")};
+const soldAt=w=>(w.t_out>=300?"at the end":mmss(w.t_out))+" at "+pct(w.exit);
+function closeStory(){$("storyModal").classList.remove("show");STY=null;FIXP++}
+$("stClose").onclick=closeStory;
+async function openStory(id){if(!id)return;closeWhy();FIXP++;STY=null;
+ $("stTitle").textContent="Trade";$("stRes").textContent="";$("stBody").innerHTML='<p class="mu">Loading this trade...</p>';$("storyModal").classList.add("show");
+ let s;try{s=await api("/trade/story?id="+encodeURIComponent(id))}catch(e){$("stBody").innerHTML='<p>'+esc(e.message)+'</p>';return}
+ if(s.open){$("stBody").innerHTML='<p class="sum">'+esc(s.note)+'</p>';return}
+ STY=s;renderStory(s);
+ if(s.fix&&s.fix.running)pollFix(s.id);else if(s.fix&&s.fix.report)renderFix(s.fix.report)}
+function renderStory(s){const P=s.pattern||{},rev=s.rev||[0,0];
+ $("stTitle").innerHTML=`<span class="side ${s.side}">${s.side}</span>${s.manual?"Your":"Winston's"} ${s.mode==="live"?"live":"paper"} trade`;
+ $("stRes").className="res "+cls(s.pnl);$("stRes").textContent=usd(s.pnl);
+ let h="";
+ if(P.title)h+=`<span class="pat" data-tip="${esc(P.text)}">${esc(P.title)}</span><p class="patx">${esc(P.text)}</p>`;
+ h+='<div class="sum">'+(s.summary||[]).map(x=>`<p>${esc(x)}</p>`).join("")+'</div>';
+ if(s.recorded&&s.path&&s.path.length>1)h+=`<canvas id="stCv" role="img" aria-label="Bitcoin and the contract price while this trade was open"></canvas>
+  <div class="stleg">Top: Bitcoin compared with the price to beat (the yellow line). Bottom: what this side could be sold for, with dashed lines at what Winston paid, the safety stop and the profit target. The shaded part is while the trade was open.</div>`;
+ const f=[["Bought",mmss(s.t_in)+" into the round, at "+pct(s.entry)],["Sold",soldAt({t_out:s.t_out,exit:s.exit})],["Why it sold",esc(s.reason)],["Held",Math.round(s.held_sec||0)+" seconds"],
+  ["Safety stop",pct(s.stop_at)+(s.levels_then?"":" (your settings now)")],["Profit target",pct(s.tp_at)]];
+ if(P.kind){f.push(["Worst move against it","$"+Math.round(P.against_usd)+" over "+P.against_sec+"s"],["Fastest 2-second move against","$"+Math.round(P.drop2_usd)]);
+  f.push(["Quick exit",+rev[0]>0?"watches for "+(+rev[0]).toFixed(3)+"% (about $"+Math.round(rev[0]*(P.btc_entry||0)/100)+") in "+rev[1]+"s":"off"])}
+ h+='<dl class="dl">'+f.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join("")+'</dl>';
+ if(s.why)h+=`<p class="why2"><b>Why it bought:</b> ${esc(s.why)}</p>`;
+ if(s.note)h+=`<p class="why2">${esc(s.note)}</p>`;
+ if((s.whatifs||[]).length){
+  h+=`<h4 data-tip="Winston replays this exact trade on the recorded prices, keeping the same buy and changing only the rule that decides when to sell.">Same buy, different selling rules</h4><table class="wi"><thead><tr><th>Selling rule</th><th>Would have sold</th><th class="n">Result</th></tr></thead><tbody>`+
+   s.whatifs.map(w=>`<tr class="${w.now?"now":""}"><td>${esc(w.label)}</td><td>${soldAt(w)}<small>${esc(w.reason)}</small></td><td class="n ${cls(w.pnl)}">${usd(w.pnl)}</td></tr>`).join("")+
+   `</tbody></table><p class="why2">"Your settings now" should come out close to what really happened. Small differences are normal, because the replay checks once per second.</p>`}
+ h+='<div class="fixb" id="fixBox"></div>';
+ $("stBody").innerHTML=h;fixIdle(s);requestAnimationFrame(()=>drawStory(s))}
+function fixIdle(s){const b=$("fixBox");if(!b)return;
+ if(!s.can_test){b.innerHTML='<p class="mu">This round wasn\'t recorded second by second, so there is nothing to compare it with.</p>';return}
+ b.innerHTML=`<button class="btn pri" id="fixGo" data-tip="Finds every past trade that looked like this one and tests a few small changes on them and on all recorded rounds.">Test a fix for moments like this</button>
+  <p class="mu">Winston finds every past trade that looked like this one, tries a few small changes on them and on all the recorded rounds, and only suggests a change that does better overall. Takes about a minute.</p>`;
+ $("fixGo").onclick=()=>startFix(s.id)}
+async function startFix(id){const b=$("fixBox");
+ let r;try{r=await post("/trade/fix",{id})}catch(e){toast(e.message,true);return}
+ if(r.status==="busy"||r.status==="error"){toast(r.note||"Try again in a minute.",true);return}
+ pollFix(id)}
+async function pollFix(id){const n=++FIXP,b=$("fixBox");if(!b)return;
+ b.innerHTML='<p><b>Testing changes on moments like this...</b></p><div class="bar"><i></i></div><p class="mu">This takes about a minute. You can close this card; the result will be here when you open the trade again.</p>';
+ let miss=0;
+ while(n===FIXP&&STY&&STY.id===id){await new Promise(r=>setTimeout(r,3000));if(n!==FIXP)return;
+  let v;try{v=await api("/trade/fix?id="+encodeURIComponent(id))}catch(e){continue}
+  if(v.report&&!v.running){if(n===FIXP)renderFix(v.report);return}
+  if(!v.running&&++miss>=3){b.innerHTML='<p>The test didn\'t finish. Try again in a minute.</p>';return}}}
+function renderFix(rep){const b=$("fixBox");if(!b)return;
+ if(rep.error){b.innerHTML=`<p>${esc(rep.error)}</p>`;return}
+ const cur=rep.current.all.pnl,ok=t=>t.beats_overall&&t.helps_moments;
+ let h=`<h4>Tested on ${rep.rounds} recorded rounds</h4><p>In a replay of your settings now, <b>${rep.similar_n}</b> trades looked like this one (${esc((rep.title||"").toLowerCase())}), together <b class="${cls(rep.similar_pnl)}">${usd(rep.similar_pnl)}</b>.`+
+  (rep.real_n?` Your own real trades like this: <b>${rep.real_n}</b>, together <b class="${cls(rep.real_pnl)}">${usd(rep.real_pnl)}</b>.`:"")+`</p>`;
+ h+=`<ul class="fxl">`+rep.tests.map(t=>`<li><div class="h"><span>${esc(t.label)}</span><span data-tip="Worth it only if it helps trades like this AND does better on all recorded rounds, in both the older and the newer data." class="${ok(t)?"ok":""}">${ok(t)?"Worth it":t.helps_moments?"Helps these, costs more elsewhere":"Not worth it"}</span></div>
+  <div class="g"><span data-tip="What this change did to the trades that looked like this one.">Like this: ${usd(rep.similar_pnl)} → <b class="${cls(t.similar_after-rep.similar_pnl)}">${usd(t.similar_after)}</b></span><span data-tip="Profit over every recorded round with this change, compared with your settings now.">All rounds: <b class="${cls(t.result.all.pnl-cur)}">${usd(t.result.all.pnl)}</b> (now ${usd(cur)})</span>${t.real_after!=null?`<span data-tip="Your own real trades like this one, replayed with and without the change.">Your real ones: ${usd(rep.real_replayed)} → <b>${usd(t.real_after)}</b></span>`:""}</div></li>`).join("")+`</ul>`;
+ const best=rep.best&&rep.tests.find(t=>t.label===rep.best.label);
+ if(best)h+=`<div class="verdict good"><b>Best fix: ${esc(best.label)}.</b> ${rep.similar_n?`Trades like this go from ${usd(rep.similar_pnl)} to ${usd(best.similar_after)}`:best.real_after!=null?`Your own trades like this go from ${usd(rep.real_replayed)} to ${usd(best.real_after)}`:"It helps trades like this"}, and all recorded rounds come out ${usd(best.result.all.pnl)} instead of ${usd(cur)}, better in both the older and the newer half of the data.<br><button class="btn pri" id="fixApply">Apply this change</button><div class="mu" style="font-size:12px;margin-top:8px">Tip: save your current settings as a preset first (Controls tab, Pro view) so you can switch back.</div></div>`;
+ else h+=`<div class="verdict"><b>Leave your settings as they are.</b> Nothing tested did better overall: the changes that helped trades like this one cost more on other trades. Some losses are simply the price of the strategy.</div>`;
+ h+=`<p class="why2">${esc(rep.note||"")}</p><button class="btn" id="fixAgain">Run the test again</button>`;
+ b.innerHTML=h;$("fixAgain").onclick=()=>startFix(rep.id);
+ if(best)$("fixApply").onclick=async()=>{if(S&&S.config.live_trading&&!confirm("LIVE mode is on. Change this setting?"))return;
+  try{const rr=await post("/config",best.change);CV=Math.max(CV,rr.config_version||0);toast("Changed: "+best.label);built=false;tick();$("fixApply").disabled=true;$("fixApply").textContent="Applied"}catch(e){toast(e.message,true)}}}
+function drawStory(s){const c=$("stCv");if(!c||!s.path||s.path.length<2)return;
+ const d=window.devicePixelRatio||1,W=c.clientWidth*d,H=c.clientHeight*d;c.width=W;c.height=H;const x=c.getContext("2d");x.clearRect(0,0,W,H);
+ const P={l:8*d,r:70*d,t:12*d,b:20*d},pw=W-P.l-P.r,th=(H-P.t-P.b)*.52,bt=P.t+th+16*d,bh=H-P.b-bt,pts=s.path;
+ const t0=pts[0][0],t1=pts[pts.length-1][0],X=t=>P.l+(t-t0)/Math.max(1,t1-t0)*pw,tOut=Math.min(s.t_out,t1);
+ const g=pts.map(p=>p[1]-s.target),ghi=Math.max(0,...g),glo=Math.min(0,...g),pad=Math.max(3,(ghi-glo)*.15),Y=v=>P.t+(ghi+pad-v)/(ghi-glo+2*pad)*th;
+ const bids=pts.map(p=>p[2]).filter(v=>v!=null),lv=[...bids,s.entry,s.stop_at,Math.min(1,s.tp_at)],bhi=Math.min(1,Math.max(...lv)+.02),blo=Math.max(0,Math.min(...lv)-.02),YB=v=>bt+(bhi-v)/Math.max(.01,bhi-blo)*bh;
+ x.fillStyle="rgba(106,168,255,.10)";x.fillRect(X(s.t_in),P.t,Math.max(2*d,X(tOut)-X(s.t_in)),H-P.t-P.b);
+ x.font=(10*d)+"px "+MONO;x.textBaseline="middle";
+ const hl=(y,col,lab,dash)=>{x.strokeStyle=col;x.lineWidth=1.2*d;x.setLineDash(dash?[4*d,4*d]:[]);x.beginPath();x.moveTo(P.l,y);x.lineTo(P.l+pw,y);x.stroke();x.setLineDash([]);x.fillStyle=col;x.textAlign="left";x.fillText(lab,P.l+pw+6*d,y)};
+ hl(Y(0),CL.am,"to beat",0);
+ const line=(arr,col)=>{x.strokeStyle=col;x.lineWidth=2*d;x.lineJoin="round";x.beginPath();let on=false;arr.forEach(([t,v])=>{if(v==null){on=false;return}const px=X(t),py=v;on?x.lineTo(px,py):x.moveTo(px,py);on=true});x.stroke()};
+ line(pts.map(p=>[p[0],Y(p[1]-s.target)]),CL.sk);
+ x.strokeStyle="rgba(139,151,171,.25)";x.strokeRect(P.l,bt,pw,bh);
+ hl(YB(s.entry),CL.tx,"paid "+Math.round(s.entry*100)+"%",1);hl(YB(s.stop_at),CL.dn,"stop "+Math.round(s.stop_at*100)+"%",1);if(s.tp_at<=bhi)hl(YB(s.tp_at),CL.up,"target "+Math.round(s.tp_at*100)+"%",1);
+ line(pts.map(p=>[p[0],p[2]==null?null:YB(p[2])]),CL.am);
+ const dot=(px,py,col)=>{x.fillStyle=col;x.strokeStyle=CL.bg;x.lineWidth=2*d;x.beginPath();x.arc(px,py,5*d,0,7);x.stroke();x.fill()};
+ const at=t=>{let b=pts[0];for(const p of pts)if(p[0]<=t)b=p;return b};
+ const a=at(s.t_in),z=at(tOut);dot(X(s.t_in),Y(a[1]-s.target),s.side==="UP"?CL.up:CL.dn);dot(X(tOut),Y(z[1]-s.target),CL.am);
+ dot(X(s.t_in),YB(s.entry),s.side==="UP"?CL.up:CL.dn);if(s.exit!=null&&s.exit>=blo&&s.exit<=bhi)dot(X(tOut),YB(s.exit),CL.am);
+ x.fillStyle=CL.mu;x.textAlign="center";x.textBaseline="alphabetic";
+ const lab=[[t0,mmss(t0),"left"],[t1,mmss(t1),"right"]];
+ if(X(tOut)-X(s.t_in)<110*d)lab.push([(s.t_in+tOut)/2,"open "+mmss(s.t_in)+"-"+mmss(tOut),"center"]);else lab.push([s.t_in,"bought "+mmss(s.t_in),"center"],[tOut,"sold "+mmss(tOut),"center"]);
+ lab.forEach(([t,l,al])=>{x.textAlign=al;x.fillText(l,al==="left"?P.l:al==="right"?P.l+pw:Math.max(P.l+40*d,Math.min(P.l+pw-40*d,X(t))),H-5*d)});
+ const tag=(l,y)=>{x.textAlign="left";const w=x.measureText(l).width+8*d;x.fillStyle="rgba(11,16,24,.78)";x.fillRect(P.l+2*d,y-7*d,w,14*d);x.fillStyle=CL.mu;x.fillText(l,P.l+6*d,y)};
+ x.textBaseline="middle";tag("Bitcoin vs price to beat",P.t+8*d);tag("What "+s.side.toLowerCase()+" could sell for",bt+9*d)}
 document.querySelectorAll(".modal").forEach(m=>m.addEventListener("click",e=>{if(e.target===m&&m.id!=="liveModal"&&!m.classList.contains("lock"))m.classList.remove("show")}));
 function openSet(){$("apiIn").value=API;$("tokIn").value=TOKEN;$("setModal").classList.add("show")}
 
@@ -707,7 +849,7 @@ function authTab(a){document.querySelectorAll("#authTabs button").forEach(b=>{co
 document.querySelectorAll("#authTabs button").forEach(b=>b.onclick=()=>authTab(b.dataset.a));
 function showAuth(msg){
  if(!AUTH){AUTH=true;S=null;SC=null;built=false;CV=0;lastClosed=null;applyMe(null);closeWhy();
-  ["liveModal","tradeModal","termsModal"].forEach(id=>$(id).classList.remove("show","lock"));
+  ["liveModal","tradeModal","termsModal","storyModal"].forEach(id=>$(id).classList.remove("show","lock"));
   document.body.classList.add("locked");$("auth").hidden=false;authTab("in");$("liPass").value="";$("suPass").value="";
   if(matchMedia("(pointer:fine)").matches)setTimeout(()=>{const u=$("liUser");(u.value?$("liPass"):u).focus()},60)}
  if(msg)$("liErr").textContent=msg}
@@ -832,7 +974,7 @@ function streaks(s){
  return ts}
 
 /* ===== render ===== */
-function render(s){
+function render(s){if(s.prefs&&s.prefs.view&&Date.now()-VIEWT>6000)applyView(s.prefs.view);
  const live=s.config.live_trading,sg=s.signal||{};
  if(s.btc_price){const b=$("btc");roll(b,s.btc_price,money);
   if(lastBtc&&s.btc_price!==lastBtc){b.className="price "+(s.btc_price>lastBtc?"fu":"fd");setTimeout(()=>b.className="price",300)}lastBtc=s.btc_price}
@@ -894,8 +1036,79 @@ async function tick(){
  finally{busy=false}}
 if(!TOKEN)showAuth();requestAnimationFrame(draw);tick();setInterval(tick,1000);
 
-const TP={"#buyUp":"Buy UP: pays $1 per contract if BTC finishes this 5-minute round above the target.","#buyDown":"Buy DOWN: pays $1 per contract if BTC finishes below the target.","#cash":"Sell your open position right now at the current price.","#modeSw":"Switch between PAPER (fake money) and LIVE (real orders).","#pause":"Stop or resume automatic entries. Open positions still exit.","#scalpBtn":"ON: sell as soon as the bid reaches the take-profit target (high win rate, small wins). OFF: trail the price and let winners run.","#veto":"When ON, Winston can refuse a signal if the odds already price the move in.","#gear":"Backend URL and owner key.","#chT":"TARGET: the BTC price at the start of this round. UP wins if the end price is above it.","#chB":"Current BTC price from the feed.","#chG":"Gap between BTC now and the target.","#chW":"Which side is winning right now.","#ci":"Candle size in Candles mode.","#oddU":"Market odds for UP. 60% means 60 cents buys a $1 payout.","#oddD":"Market odds for DOWN.","#conn":"LIVE FEED = prices are fresh. STALE = no update for 8+ seconds.","[data-src=smart]":"Blend: BTC momentum is the base, Terry counts in proportion to how often he has been right lately. If Terry is late or wrong, momentum trades alone.","[data-src=terrycalls]":"Enter only when Terry makes a call.","[data-src=momentum]":"Enter based on BTC momentum vs the target.","[data-t=pro]":"Larger candlestick chart with volume, SMA20 and RSI.","[data-t=str]":"Win streaks and how often Winston's leans were right.","[data-t=brn]":"What Terry and Winston are thinking, with a live feed.","[data-m=glide]":"Smooth line chart with fill.","[data-m=candle]":"Candlestick chart for this round."};
-for(const q in TP){const e=document.querySelector(q);if(e)e.dataset.tip=TP[q]}
+/* ===== plain-English explanations: hover on a computer, or tap ? then tap anything on a phone ===== */
+const TP={
+".pnl .pl":"How much Winston has made or lost in total in the current mode. Paper means practice money, nothing real.",
+".pnl .pr":"Profit or loss since midnight today.",
+"#conn":"Whether Winston is getting live prices. LIVE FEED means prices are fresh. STALE means no update for a few seconds.",
+"#modeSw":"PAPER means practice with pretend money. LIVE means real orders with real money on your Polymarket account.",
+"#viewSw":"Simple shows the essentials. Pro shows every setting, chart and report. You can switch any time.",
+"#helpBtn":"Explain mode: tap this, then tap anything on the page to see what it means.",
+"#themeBtn":"Switch between the neon look and a plain look.",
+"#gear":"Connection settings, only needed if Winston runs somewhere else.",
+"#acctBtn":"Your account: read the terms or log out.",
+"#strip":"Quick status: where prices come from, Terry's status, today's result, win rate and losing streak.",
+".chartc h3":"Each round lasts 5 minutes. The price to beat is Bitcoin's price when the round started. If Bitcoin ends above it, Up wins. Below it, Down wins.",
+"#cvw":"The live chart of this round. Triangles are buys. Yellow dots are sells, with the profit or loss. Tap a dot to see the whole story of that trade. Tap anywhere else to see what Winston was thinking at that second.",
+"#chT":"The price to beat: Bitcoin's price when this round started.",
+"#chB":"Bitcoin's price right now.",
+"#chG":"How far Bitcoin is above (+) or below (-) the price to beat.",
+"#chW":"Which side would win if the round ended right now.",
+"#chS":"Which way Bitcoin has been moving in the last few seconds, in dollars per second.",
+"#mode":"Show the price as a smooth line or as candles.",
+"#zoom":"Zoom in on the last 5 minutes, 2 minutes, 1 minute or 30 seconds.",
+"#ci":"How many seconds each candle covers in Candles view.",
+".clock":"Time left in this round. Every round is a fresh question: will Bitcoin finish above or below the price to beat?",
+"#oddU":"What the market thinks the chance of Up is. 60% means an Up contract costs 60 cents and pays $1 if Up wins.",
+"#oddD":"What the market thinks the chance of Down is. 40% means a Down contract costs 40 cents and pays $1 if Down wins.",
+"#buyUp":"Buy Up yourself. It pays $1 per contract if Bitcoin finishes this round above the price to beat.",
+"#buyDown":"Buy Down yourself. It pays $1 per contract if Bitcoin finishes this round below the price to beat.",
+"#pos":"Your open trade, if there is one: what was paid, what it's worth now, and when Winston plans to sell.",
+"#cash":"Sell the open trade right now at the current price.",
+"#sayTerry":"Terry is an outside service that calls Up or Down each round. Winston can use his calls or ignore them.",
+"#sayWin":"What Winston is thinking right now, in plain words.",
+"[data-t=ctl]":"The settings that decide when Winston buys and sells.",
+"[data-t=pro]":"A bigger Bitcoin chart with more history.",
+"[data-t=trd]":"Every trade, with its profit or loss. Tap one for the details and the full story.",
+"[data-t=str]":"Winning and losing streaks.",
+"[data-t=brn]":"What Terry and Winston are thinking, live.",
+"[data-t=log]":"Technical log, data download, live-trading check and the Lab report.",
+"[data-t=usr]":"Owner only: everyone who signed up, and the community report.",
+"#svPre":"Save all your current settings under a name, so you can switch back to them later.",
+"#pause":"Stop Winston from opening new trades. A trade that is already open is still sold normally.",
+"#scalpBtn":"Fixed target: sell as soon as the price reaches the profit target. Trailing: let winners run and sell when they start to drop.",
+"#veto":"When on, Winston may skip a signal if the price already reflects the move.",
+"[data-src=smart]":"Smart: Bitcoin's own movement decides, and Terry's calls count as much as he has been right lately.",
+"[data-src=terrycalls]":"Terry only: buy only when Terry makes a call.",
+"[data-src=momentum]":"Momentum: buy based only on how Bitcoin is moving compared with the price to beat.",
+"#gate":"Everything Winston checks before it buys. Green has passed, red hasn't yet. Every line must pass.",
+"[data-m=glide]":"Smooth line chart.","[data-m=candle]":"Candle chart: each bar shows where the price opened, closed and how far it moved."};
+function applyTips(){for(const q in TP){const e=document.querySelector(q);if(e)e.dataset.tip=TP[q]}}
+applyTips();
+/* Simple / Pro view (remembered per account on the server) */
+function applyView(v){if(v!=="simple"&&v!=="pro")return;const ch=v!==VIEW;VIEW=v;document.body.classList.toggle("simple",v==="simple");
+ document.querySelectorAll("#viewSw button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.v===v)));
+ const on=document.querySelector("#tabs button.on");if(on&&getComputedStyle(on).display==="none")document.querySelector('#tabs [data-t="ctl"]').click();
+ if(ch)built=false;
+ if(v==="simple"&&!lsGet("winstonExplainHint")){lsSet("winstonExplainHint","1");setTimeout(()=>toast("New here? Tap the ? at the top, then tap anything to see what it means."),1500)}}
+document.querySelectorAll("#viewSw button").forEach(b=>b.onclick=async()=>{if(document.body.classList.contains("explain"))return;
+ applyView(b.dataset.v);VIEWT=Date.now();if(S)render(S);try{await post("/prefs",{view:b.dataset.v})}catch(e){toast(e.message,true)}});
+/* Explain mode */
+let TIPEL=null;
+function tipTitle(el){const l=el.querySelector("label span,summary,h3,h4")||null;let t=(l&&l.textContent)||el.getAttribute("aria-label")||el.textContent||"";
+ t=t.replace(/\s+/g," ").trim();return t.length>48?t.slice(0,46)+"...":t}
+function hideTip(){$("tipBox").hidden=true;if(TIPEL)TIPEL.classList.remove("tipOn");TIPEL=null}
+function showTip(el){hideTip();TIPEL=el;el.classList.add("tipOn");const parts=String(el.dataset.tip).split("\n\nIn detail: ");
+ $("tipBox").innerHTML=`<h4>${esc(tipTitle(el))}</h4><p>${esc(parts[0])}</p>${parts[1]?`<p class="more">In detail: ${esc(parts[1])}</p>`:""}<div class="row"><button class="btn" id="tipDone">Stop explaining</button><button class="btn pri" id="tipOk">Got it</button></div>`;
+ $("tipBox").hidden=false;$("tipOk").onclick=hideTip;$("tipDone").onclick=()=>setExplain(false)}
+function setExplain(on){document.body.classList.toggle("explain",on);$("helpBtn").setAttribute("aria-pressed",String(on));$("explainBar").hidden=!on;if(!on)hideTip()}
+$("helpBtn").onclick=()=>setExplain(!document.body.classList.contains("explain"));$("explainDone").onclick=()=>setExplain(false);
+document.addEventListener("click",e=>{if(!document.body.classList.contains("explain"))return;const t=e.target;
+ if(t.closest&&t.closest("#tipBox,#helpBtn,#explainBar"))return;e.preventDefault();e.stopPropagation();
+ const el=(t.closest&&t.closest("[data-tip]"))||tipAt(e.clientX,e.clientY);if(el&&el.dataset.tip)showTip(el);else hideTip()},true);
+function tipAt(x,y){let best=null,ba=1e12;document.querySelectorAll("[data-tip]").forEach(el=>{if(!el.getClientRects().length)return;const r=el.getBoundingClientRect();
+ if(x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom&&r.width*r.height<ba){ba=r.width*r.height;best=el}});return best}
+document.addEventListener("pointerdown",e=>{if(document.body.classList.contains("explain")&&e.target.closest&&e.target.closest("select[data-tip]"))e.preventDefault()},true);
 /* pro chart */
 (()=>{const pc=$("pc"),x=pc.getContext("2d");pc.style.touchAction="none";
 let G=300,C=[],CT=0,V={n:90,off:0},mx=null,my=null,dr=null;const PP=new Map();let pz=null;

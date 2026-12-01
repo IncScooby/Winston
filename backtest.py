@@ -210,7 +210,7 @@ def simulate(wins: List[dict], cfg: Dict[str, Any]) -> Dict[str, Any]:
                 continue
             price = S.fill_px(q, side, "buy")
             pos = {"side": side, "entry": price, "shares": cfg["stake_usd"] / price, "stake": cfg["stake_usd"],
-                   "opened_at": now, "peak": price, "inval_since": None, "t_in": t, "p": p, "edge": edge}
+                   "opened_at": now, "peak": price, "inval_since": None, "t_in": t, "p": p, "edge": edge, "ws": ws}
             n_tr += 1
         final_px = W.get("final", sec[-1]["btc"])
         outcomes.append("UP" if final_px >= target else "DOWN")
@@ -228,7 +228,7 @@ def _close(pos, px, reason, cfg, t):
     fee = pos["stake"] * cfg["fee_pct"] / 100
     pnl = pos["shares"] * (px - pos["entry"]) - fee
     return {"side": pos["side"], "entry": pos["entry"], "exit": px, "pnl": pnl, "stake": pos["stake"], "reason": reason,
-            "t_in": pos["t_in"], "t_out": t, "p": pos["p"]}
+            "t_in": pos["t_in"], "t_out": t, "p": pos["p"], "ws": pos.get("ws")}
 
 
 def _streak(tr, streak, pause_until, cfg, ws):

@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
+import autopsy as A
 import backtest as B
 import strategy as S
 
@@ -123,30 +124,19 @@ def load_windows(paths: List[Path], max_windows: int = MAX_WINDOWS) -> List[Dict
                     r = json.loads(line)
                 except ValueError:
                     continue
-                if r.get("partial") or r.get("src") in (None, "estimated") or r.get("up") is None or not r.get("target"):
+                row = A.row_of(r)  # gap to this row's own target (Terry's target may be adopted later); re-based below
+                if row is None:
                     continue
-                ws, i = r.get("ws"), int(r["ts"] - (r.get("ws") or 0))
-                if ws is None or not 0 <= i < WINDOW:
+                ws, i = r["ws"], int(r["ts"] - r["ws"])
+                if not 0 <= i < WINDOW:
                     continue
                 targets[ws] = r["target"]  # last row wins: the round's final target
-                # gap to this row's own target (basis changes once Terry's target is adopted); re-based below
-                by[ws][i] = {"gap": r["btc"] + (r.get("basis") or 0) - r["target"], "up": r["up"], "down": r["down"],
-                             "ub": r.get("ub"), "ua": r.get("ua"), "db": r.get("db"), "da": r.get("da")}
+                by[ws][i] = row
     wins = []
     for ws in sorted(by)[-max_windows:]:
-        rows = by[ws]
-        if len(rows) < 240 or min(rows) > 10:
-            continue
-        T = targets[ws]
-        for row in rows.values():
-            row["btc"] = row.pop("gap") + T
-        sec, last = [], None
-        for i in range(WINDOW):
-            last = rows.get(i, last)
-            sec.append(last)
-        if sec[0] is None:
-            continue
-        wins.append({"ws": ws, "target": targets[ws], "sec": sec})
+        W = A.build_window(ws, by.pop(ws), targets[ws])
+        if W is not None:
+            wins.append(W)
     return wins
 
 
@@ -495,8 +485,110 @@ def community_main(d: Path) -> None:
     say_c(f"done in {report['runtime_sec']}s")
 
 
+# ------------------------------------------------------------- one trade ----
+def _parts(trades: List[Dict[str, Any]], wins: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """One replay split the same way as run(): all / older half / newer half / last 3 hours (by round)."""
+    half_ws = wins[len(wins) // 2]["ws"]
+    last_ws = wins[-min(36, len(wins))]["ws"]
+    groups = {"all": trades, "older half": [t for t in trades if t["ws"] < half_ws],
+              "newer half": [t for t in trades if t["ws"] >= half_ws],
+              "last 3 hours": [t for t in trades if t["ws"] >= last_ws]}
+    return {k: {"n": len(v), "pnl": round(sum(t["pnl"] for t in v), 2),
+                "win_rate": round(sum(t["pnl"] > 0 for t in v) / len(v) * 100, 1) if v else 0.0}
+            for k, v in groups.items()}
+
+
+def fix_main(d: Path, uid: str) -> None:
+    """'Test a fix for moments like this': name the tapped trade's pattern, find every replayed trade (and every
+    real trade of this person) with the same pattern, and replay a few small changes on them AND on every recorded
+    round. A change is only offered if it helps those moments AND beats the current settings overall, by the same
+    margin rule as the Lab suggestion, in both the older and the newer half of the data."""
+    t0 = time.time()
+    fdir = d / "fixes"
+    inp = json.loads((fdir / f"{uid}.in.json").read_text())
+    trade = inp["trade"]
+    report: Dict[str, Any] = {"id": trade["id"], "generated": int(time.time())}
+
+    def finish(**kw: Any) -> None:
+        report.update(kw)
+        report["runtime_sec"] = round(time.time() - t0, 1)
+        tmp = fdir / f"{uid}.tmp"
+        tmp.write_text(json.dumps(report, default=str))
+        tmp.replace(fdir / f"{uid}.json")
+
+    cfg = sim_cfg(inp["config"])
+    wins = load_windows([d / "ticks.jsonl.1", d / "ticks.jsonl"])
+    if len(wins) < 30:
+        return finish(error="Not enough recorded rounds yet to test changes (Winston needs at least 30).")
+    by_ws = {W["ws"]: W for W in wins}
+    ws = int(trade["window_start"])
+    side, entry, pnl = trade["side"], float(trade["entry"]), float(trade["pnl"])
+    kind = inp.get("kind")
+    W = by_ws.get(ws)
+    if W is not None:
+        kind = A.classify(W, round(trade["opened_at"] - ws), round(trade["closed_at"] - ws), side, entry, pnl,
+                          trade.get("reason", ""))["kind"] or kind
+    if not kind:
+        return finish(error="This trade's round wasn't recorded second by second, so there's nothing to compare it to.")
+    report["kind"], report["title"] = kind, A.KINDS[kind][0]
+    cands = A.candidates(kind, cfg)
+    if not cands:
+        return finish(error="There are no small changes to test for this kind of trade with your settings.")
+
+    def kind_of(t: Dict[str, Any]) -> Optional[str]:
+        Wt = by_ws.get(t["ws"])
+        return A.classify(Wt, t["t_in"], t["t_out"], t["side"], t["entry"], t["pnl"], t["reason"])["kind"] if Wt else None
+
+    key = lambda t: (t["ws"], t["side"], t["t_in"])  # noqa: E731
+    base = B.simulate(wins, cfg)["trades"]
+    base_parts = _parts(base, wins)
+    similar = [t for t in base if kind_of(t) == kind]
+    sim_before = round(sum(t["pnl"] for t in similar), 2)
+
+    real = []  # this person's own trades with the same pattern (only rounds that were recorded)
+    for rt in inp.get("real", []):
+        Wt = by_ws.get(int(rt.get("window_start") or 0))
+        if Wt is None or not rt.get("entry"):
+            continue
+        ti, to = round(rt["opened_at"] - Wt["ws"]), round(rt["closed_at"] - Wt["ws"])
+        if A.classify(Wt, ti, to, rt["side"], rt["entry"], rt["pnl"], rt.get("reason", ""))["kind"] == kind:
+            real.append((Wt, ti, rt))
+    real_actual = round(sum(rt["pnl"] for _, _, rt in real), 2)
+    real_now = round(sum(A.replay_hold(cfg, Wt, ti, rt["side"], rt["entry"], rt.get("stake"))["pnl"]
+                         for Wt, ti, rt in real), 2)
+    report.update({"rounds": len(wins), "similar_n": len(similar), "similar_pnl": sim_before,
+                   "current": base_parts, "real_n": len(real), "real_pnl": real_actual, "real_replayed": real_now})
+    rows = []
+    for c in cands:
+        fcfg = {**cfg, **c["change"]}
+        tr = B.simulate(wins, fcfg)["trades"]
+        parts = _parts(tr, wins)
+        got = {key(t): t["pnl"] for t in tr}
+        after = round(sum(got.get(key(t), 0.0) for t in similar), 2)
+        real_after = (round(sum(A.replay_hold(fcfg, Wt, ti, rt["side"], rt["entry"], rt.get("stake"))["pnl"]
+                                for Wt, ti, rt in real), 2) if c["exit_only"] and real else None)
+        beats = _beats(parts, base_parts)
+        # helps moments like this: the replayed look-alikes plus (for exit changes) this person's own look-alikes
+        gain = after - sim_before + ((real_after - real_now) if real_after is not None else 0.0)
+        scale = abs(sim_before) + (abs(real_now) if real_after is not None else 0.0)
+        helps = bool(similar or real_after is not None) and gain >= max(1.0, 0.05 * scale)
+        rows.append({**c, "similar_after": after, "skipped": sum(1 for t in similar if key(t) not in got),
+                     "real_after": real_after, "result": parts, "beats_overall": beats, "helps_moments": helps})
+    good = [r for r in rows if r["beats_overall"] and r["helps_moments"]]
+    best = max(good, key=lambda r: r["result"]["all"]["pnl"]) if good else None
+    if uid == "owner":
+        say(f"fix test for a {kind} trade: {len(similar)} similar replayed trades (${sim_before:+.0f}); "
+            + " | ".join(f"{r['label']}: moments ${r['similar_after']:+.0f}, all ${r['result']['all']['pnl']:+.0f} vs "
+                         f"${base_parts['all']['pnl']:+.0f}{' <-- offered' if r is best else ''}" for r in rows))
+    finish(tests=rows, best=None if best is None else {"label": best["label"], "change": best["change"]},
+           note=("Replays use the recorded market with your settings now. A change is only offered if it helps "
+                 "moments like this AND does better on all recorded rounds, in both the older and the newer half."))
+
+
 if __name__ == "__main__":
-    if "--community" in sys.argv:
+    if "--fix" in sys.argv:
+        fix_main(Path(sys.argv[1]), sys.argv[sys.argv.index("--fix") + 1])
+    elif "--community" in sys.argv:
         community_main(Path([a for a in sys.argv[1:] if not a.startswith("--")][0]))
     else:
         main()
