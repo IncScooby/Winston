@@ -417,6 +417,7 @@ st: Dict[str, Any] = {
     "user_ws": None, "ctx_lock": None, "mkt_client": None,
     "us_watch": {}, "usq": {},  # US markets with an open live trade -> their best bid/ask (Up terms), polled
     "us_now": None, "us_T": {},  # this round on Polymarket US (Up bid/ask, polled ~1/s) + its estimated start price
+    "us_rec": {},  # per round: seconds recorded with a Polymarket US price, and the first such second
 }
 
 
@@ -1820,6 +1821,8 @@ async def open_position(side: str, quote: Dict[str, Any], *, manual: bool, confi
             ue = us_side_now(side, "buy", ws)
             if ue is not None and 0 < ue < 1:
                 pos["us_entry"] = round(ue, 4)
+            elif POLY_SDK and os.environ.get("POLYMARKET_KEY_ID"):
+                pos["us_missing"] = f"no Polymarket US price yet when it bought ({int(time.time() - ws)}s into the round)"
         if mode == "live":
             pos["price_source"] = "polymarket-us"
             pos["fee_paid"] = order.get("fee")  # the exchange's real fee for the buy (None if it didn't say)
@@ -1943,6 +1946,8 @@ async def close_position(price: float, reason: str, settle: bool = False,
                  "close_order_id": info.get("order_id"), "settled": settle}
         if pos["mode"] == "paper" and pos.get("us_entry"):
             trade["us"] = shadow_result(pos, price, settle)
+        elif pos["mode"] == "paper" and pos.get("us_missing"):
+            trade["us"] = {"entry": None, "exit": None, "pnl": None, "why": pos["us_missing"]}
         st["trades"].append(trade)
         del st["trades"][:-2000]
         st["position"] = None
@@ -2038,6 +2043,13 @@ async def on_new_window(ws: int, elapsed: float, btc: float) -> None:
         log_shared(f"Round ended {outcome}. Terry {th}/{tt} right lately, Winston's lean {mh}/{mt}.")
         save_state()
     st["round_terry"], st["round_mom"], st["round_terry_lean"] = None, None, None
+    prev = st["window_start"]
+    if prev is not None and POLY_SDK and os.environ.get("POLYMARKET_KEY_ID"):
+        rec = st["us_rec"].pop(prev, None)
+        print(f"USREC round {prev}: Polymarket US prices recorded for {rec['n'] if rec else 0} of 300 seconds"
+              + (f", first at {rec['first']}s in" if rec and rec["first"] is not None else ""), flush=True)
+        for k in [k for k in st["us_rec"] if k < ws - 2 * WINDOW]:
+            del st["us_rec"][k]
     st["window_start"] = ws
     est = us_start_est(ws)
     if est:
@@ -2169,6 +2181,10 @@ def us_tick_fields() -> Dict[str, Any]:
     u = us_now_fresh(st["window_start"])
     if u:
         out["usb"], out["usa"] = u["ub"], u["ua"]
+        rec = st["us_rec"].setdefault(st["window_start"], {"n": 0, "first": None})
+        rec["n"] += 1
+        if rec["first"] is None:
+            rec["first"] = int(time.time() - st["window_start"])
     t = st["us_T"].get(st["window_start"])
     if t:
         out["usT"] = t

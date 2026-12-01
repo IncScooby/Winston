@@ -739,7 +739,7 @@ $("lmGo").onclick=()=>liveGate(async()=>{try{await post("/config",{live_trading:
 function renderShadow(sh){const e=$("shadow");if(!e)return;
  if(!sh||!sh.all||!sh.all.n){e.innerHTML='<b>Shadow mode is on.</b> As paper trades finish, this shows what the same trades would have made on Polymarket US, with its real prices and fees.';return}
  const row=(l,v)=>v&&v.n?`<div><span>${l}</span><b class="${cls(v.us_pnl)}">${usd(v.us_pnl)}</b> on Polymarket US vs <b class="${cls(v.paper_pnl)}">${usd(v.paper_pnl)}</b> in paper, ${v.n} trades, ${v.us_wins} won there${v.avg_gap!=null?`, buying cost ${v.avg_gap>=0?"+":""}${v.avg_gap} pts more there on average`:""}</div>`:"";
- e.innerHTML='<b>Same trades on Polymarket US (shadow mode)</b>'+row("Today",sh.today)+row("All",sh.all)+(sh.missing?`<div class="mu">${sh.missing} recent trades had no US price when they sold, so they aren't counted.</div>`:"")}
+ e.innerHTML='<b>Same trades on Polymarket US (shadow mode)</b>'+row("Today",sh.today)+row("All",sh.all)+(sh.missing?`<div class="mu">${sh.missing} recent trades had no Polymarket US price at the buy or the sell (often a buy in the first seconds, before the US round opens), so they aren't counted.</div>`:"")}
 function openTrade(t){
  $("tmTitle").innerHTML=`<span class="side ${t.side}">${t.side}</span> ${t.mode==="live"?"Live":"Paper"} trade`;
  const n=v=>v?"$"+Number(v).toLocaleString():"–";
@@ -748,7 +748,7 @@ function openTrade(t){
  ["BTC at open",n(t.btc_open)],["BTC at entry",n(t.btc_at_entry)],["BTC at exit",n(t.btc_at_exit)],["Move at entry",(t.move_pct_at_entry>=0?"+":"")+t.move_pct_at_entry+"%"],
  ["Signal",esc(t.signal_source)+(t.confidence!=null?" · "+t.confidence+"%":"")],["Price source",esc(t.price_source)],["Market",esc(t.slug)]];
  if(t.us)r.push(["On Polymarket US",t.us.pnl==null?esc(t.us.why||"no US price"):`${pct(t.us.entry)} → ${pct(t.us.exit)}, <b class="${cls(t.us.pnl)}">${usd(t.us.pnl)}</b> after $${Number(t.us.fee).toFixed(2)} fees${t.us.approx?" (held to the end: approximate)":""}`]);
- else if(t.mode==="paper")r.push(["On Polymarket US","no US price when it bought"]);
+ else if(t.mode==="paper")r.push(["On Polymarket US","not priced (from before shadow mode)"]);
  if(t.order_id)r.push(["Entry order",esc(t.order_id)]);if(t.close_order_id)r.push(["Exit order",esc(t.close_order_id)]);
  $("tmBody").innerHTML=r.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join("");$("tmStory").hidden=!t.id;$("tmStory").onclick=()=>{$("tradeModal").classList.remove("show");openStory(t.id)};$("tradeModal").classList.add("show")}
 $("tmClose").onclick=()=>$("tradeModal").classList.remove("show");
