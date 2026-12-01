@@ -2692,10 +2692,38 @@ def us_audit() -> List[str]:
             continue
         try:
             res = to_plain(obj(*args))
-            out.append(f"{path}: {_jline(res, 3500)}")
+            if path == "portfolio.activities" and isinstance(res, dict):
+                for a in (res.get("activities") or [])[:25]:
+                    out.append("activity " + _activity_line(a))
+            else:
+                out.append(f"{path}: {_jline(res, 3500)}")
         except Exception as e:  # noqa: BLE001
             out.append(f"{path}: error {describe_exc(e)[:300]}")
     return out
+
+
+def _activity_line(a: Dict[str, Any]) -> str:
+    """One account activity in one short line: for a trade, OUR side of it (intent, prices, fill, fee)."""
+    def od(o: Dict[str, Any]) -> str:
+        g = lambda k: (o.get(k) or {}).get("value") if isinstance(o.get(k), dict) else o.get(k)  # noqa: E731
+        md = o.get("marketMetadata") or {}
+        return (f"order {o.get('id')} {o.get('createTime', '')[11:19]} {md.get('slug', o.get('marketSlug'))} "
+                f"intent={o.get('intent')} action={o.get('action')} outcomeSide={o.get('outcomeSide')} "
+                f"mdOutcome={md.get('outcome')} limit={g('price')} qty={o.get('quantity')} filled={o.get('cumQuantity')} "
+                f"avgPx={g('avgPx')} tif={o.get('tif')} state={o.get('state')} fee={g('commissionNotionalTotalCollected')} "
+                f"manual={o.get('manualOrderIndicator')}")
+    t = a.get("trade")
+    if isinstance(t, dict):
+        mine = []
+        for k in ("aggressorExecution", "passiveExecution"):
+            ex = t.get(k) or {}
+            o = ex.get("order") or {}
+            if o.get("manualOrderIndicator") not in (None, "MANUAL_ORDER_INDICATOR_UNDEFINED") or \
+                    o.get("intent") not in (None, "ORDER_INTENT_UNDEFINED"):
+                lp = ex.get("lastPx") or {}
+                mine.append(f"{k[:-9]}: {od(o)} lastShares={ex.get('lastShares')} lastPx={lp.get('value') if isinstance(lp, dict) else lp}")
+        return f"{a.get('type')} trade {t.get('id')} | " + (" || ".join(mine) or _jline(t, 600))
+    return f"{a.get('type')} " + _jline({k: v for k, v in a.items() if k != "type"}, 700)
 
 
 async def us_audit_task() -> None:
