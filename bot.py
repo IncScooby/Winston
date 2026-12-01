@@ -3106,8 +3106,9 @@ async def us_ws_task() -> None:
                 for w in (ws, ws + WINDOW):
                     slug = "cpc-" + us_event_slug(w)
                     n, last = tries.get(slug, (0, 0.0))
-                    # subscribe ahead of the round, again just after it starts, and once more a little later
-                    due = n == 0 or (n == 1 and now >= w + 1) or (n == 2 and now >= w + 8)
+                    # subscribe ahead of the round; only if no book has arrived, again just after it starts and
+                    # once more a little later (the exchange answers "already subscribed" otherwise)
+                    due = n == 0 or (slug not in st["us_book"] and ((n == 1 and now >= w + 1) or (n == 2 and now >= w + 8)))
                     if due and n < 3 and now - last >= 1:
                         try:
                             await mws.subscribe(f"md-{w}-{n}", "SUBSCRIPTION_TYPE_MARKET_DATA", [slug])
