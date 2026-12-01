@@ -2063,8 +2063,14 @@ async def on_new_window(ws: int, elapsed: float, btc: float) -> None:
     prev = st["window_start"]
     if prev is not None and POLY_SDK and os.environ.get("POLYMARKET_KEY_ID"):
         rec = st["us_rec"].pop(prev, None)
+        wsx = (st.get("us_ws_stats") or {}).pop("cpc-" + us_event_slug(prev), None) or {}
         print(f"USREC round {prev}: Polymarket US prices recorded for {rec['n'] if rec else 0} of 300 seconds"
-              + (f", first at {rec['first']}s in" if rec and rec["first"] is not None else ""), flush=True)
+              + (f", first at {rec['first']}s in" if rec and rec["first"] is not None else "")
+              + (f" | via {dict(rec['via'])}" if rec and rec.get("via") else "")
+              + (f" | stream {dict(wsx)}" if wsx else " | stream: no messages"), flush=True)
+        for k in [k for k in (st.get("us_ws_stats") or {}) if k not in (
+                "cpc-" + us_event_slug(ws), "cpc-" + us_event_slug(ws + WINDOW))]:
+            st["us_ws_stats"].pop(k, None)
         for k in [k for k in st["us_rec"] if k < ws - 2 * WINDOW]:
             del st["us_rec"][k]
     st["window_start"] = ws
@@ -2198,8 +2204,9 @@ def us_tick_fields() -> Dict[str, Any]:
     u = us_now_fresh(st["window_start"])
     if u:
         out["usb"], out["usa"] = u["ub"], u["ua"]
-        rec = st["us_rec"].setdefault(st["window_start"], {"n": 0, "first": None})
+        rec = st["us_rec"].setdefault(st["window_start"], {"n": 0, "first": None, "via": Counter()})
         rec["n"] += 1
+        rec["via"][u.get("via") or "rest"] += 1
         if rec["first"] is None:
             rec["first"] = int(time.time() - st["window_start"])
     t = st["us_T"].get(st["window_start"])
@@ -3087,6 +3094,20 @@ async def us_ws_task() -> None:
                 if not slug:
                     return
                 bid, ask = _book_top(d)
+                # an update that leaves out one side of the book keeps that side as it was (an empty list still
+                # means that side is empty); counted per round so USREC shows what the stream really sends
+                has_b, has_a = md.get("bids") is not None, (md.get("offers", md.get("asks")) is not None)
+                prev = st["us_book"].get(slug) or {}
+                if not has_b:
+                    bid = prev.get("bid")
+                if not has_a:
+                    ask = prev.get("ask")
+                c = st.setdefault("us_ws_stats", {}).setdefault(slug, Counter())
+                c["msgs"] += 1
+                c["no_bids"] += not has_b
+                c["no_asks"] += not has_a
+                c["empty_bids"] += has_b and bid is None
+                c["empty_asks"] += has_a and ask is None
                 st["us_book"][slug] = {"bid": bid, "ask": ask, "ts": time.time()}
                 if slug not in shown:
                     shown.add(slug)
@@ -3271,6 +3292,8 @@ def usp_clean_v(raw: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
             v[k] = max(lo, min(hi, raw[k]))
     if isinstance(raw.get("strict"), bool):
         v["strict"] = raw["strict"]
+    if isinstance(raw.get("exit_maker_guard"), bool):
+        v["exit_maker_guard"] = raw["exit_maker_guard"]
     for k, val in (raw.get("cfg") or {}).items():
         if k in USP_OVR and isinstance(val, (int, float)):
             lo, hi = RANGES.get(k, (0.0, 1.5))

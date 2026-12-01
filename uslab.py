@@ -230,7 +230,7 @@ class USPaper:
             sd = self.pos["side"].lower()
             if self.v.get("exit_maker_wait") and why.startswith("take profit"):
                 # the price is rising: rest the sell at the ask (no fee) and only take the bid if it hasn't filled
-                self.pos["exit_pend"] = {"px": qu[sd + "_ask"], "t": t, "why": why}
+                self.pos["exit_pend"] = {"px": qu[sd + "_ask"], "bid0": qu[sd + "_bid"], "t": t, "why": why}
                 return True
             self._close(qu[sd + "_bid"], f"sold with Winston ({why})", t, taker=True)
             return True
@@ -332,7 +332,9 @@ class USPaper:
             if bid >= xp["px"] + (0.01 if self.v["strict"] else 0.0) - 1e-9:
                 self.stats["maker_exit_filled"] += 1
                 self._close(xp["px"], self._why(xp["why"], resting=True), t, taker=False)
-            elif t - xp["t"] >= self.v["exit_maker_wait"]:
+            elif t - xp["t"] >= self.v["exit_maker_wait"] or (
+                    self.v.get("exit_maker_guard") and bid < xp.get("bid0", 0.0) - 1e-9):
+                # waited long enough, or (guard) the bid is slipping below where it was when Winston sold
                 self.stats["maker_exit_missed"] += 1
                 self._close(bid, self._why(xp["why"]), t, taker=True)
             return
@@ -350,7 +352,7 @@ class USPaper:
                 return
             reason, _ = S.exit_reason(self.ecfg, pos["ref"], qm, t, move, now, True, recent)
             if reason and self.v.get("exit_maker_wait") and reason.startswith("take profit"):
-                pos["exit_pend"] = {"px": qu[pos["side"].lower() + "_ask"], "t": t, "why": reason}
+                pos["exit_pend"] = {"px": qu[pos["side"].lower() + "_ask"], "bid0": bid, "t": t, "why": reason}
                 return
         else:
             reason, _ = S.exit_reason(self.ecfg, pos, qu, t, move, now, True, recent)
@@ -497,6 +499,10 @@ VARIANTS: List[tuple] = [
     ("Instant buy and sell, US exit rules", {}),
     ("Sell with Winston, take profits with a resting sell at the ask (3s)", {**WITH, "exit_maker_wait": 3}),
     ("Sell with Winston, take profits with a resting sell at the ask (8s)", {**WITH, "exit_maker_wait": 8}),
+    ("Sell with Winston, resting take-profit sell (3s), sell at once if the bid slips",
+     {**WITH, "exit_maker_wait": 3, "exit_maker_guard": True}),
+    ("Sell with Winston, resting take-profit sell (8s), sell at once if the bid slips",
+     {**WITH, "exit_maker_wait": 8, "exit_maker_guard": True}),
     ("Winston's exit rules on main prices", {"exit_on": "main_rules"}),
     ("Winston's exit rules on main prices, no quick exit", {"exit_on": "main_rules", "cfg": NOQ}),
     ("Resting buy at the bid (10s), resting sell, else sell with Winston",
