@@ -414,6 +414,7 @@ st: Dict[str, Any] = {
     "community_status": "not run yet", "community_running": False, "shared_presets": [],
     "logs_shared": [], "chat_shared": [], "last_kind_shared": {}, "prev_quote": None, "prev_ws": None,
     "user_ws": None, "ctx_lock": None, "mkt_client": None,
+    "us_watch": {}, "usq": {},  # US markets with an open live trade -> their best bid/ask (Up terms), polled
 }
 
 
@@ -1354,6 +1355,7 @@ def us_side_px(slug: str, inst: str, kind: str) -> Optional[float]:
 
 
 def order_id(resp: Any) -> Optional[str]:
+    resp = to_plain(resp)
     if isinstance(resp, dict):
         for k in ("id", "orderId", "order_id"):
             if resp.get(k):
@@ -1384,10 +1386,77 @@ def describe_exc(e: BaseException) -> str:
     return " | ".join(bits)
 
 
-def fills(resp: Any, oid: Optional[str], want: float):
-    """(filled qty, average price) from the create-order response, or by asking for the order afterwards."""
-    d = to_plain(resp)
-    ex = d.get("executions") if isinstance(d, dict) else None
+class LiveMismatch(RuntimeError):
+    """Winston's record and the exchange disagree about what is held: live trading is switched off."""
+
+
+def live_halt(msg: str) -> None:
+    """Something about a live order didn't add up: switch live OFF for this person and say so everywhere."""
+    if cfg["live_trading"]:
+        set_cfg("live_trading", False)
+    st["live_error"] = msg
+    add_log(f"LIVE STOPPED: {msg}")
+    log_event("live_halt", error=msg)
+    think("livehalt", f"I switched live trading OFF: {msg}", "loss")
+    save_state()
+
+
+def us_quote(pos: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """This live trade's market priced on Polymarket US itself (both sides, in their own terms), if fresh."""
+    d = st["usq"].get(pos.get("slug"))
+    if not d or time.time() - d["ts"] > 3 or d["bid"] is None or d["ask"] is None:
+        return None
+    long_is_up = (pos["side"] == "UP") == (pos.get("inst", "LONG") == "LONG")
+    lb, la = d["bid"], d["ask"]  # LONG contract
+    sb, sa = round(1 - la, 4), round(1 - lb, 4)  # SHORT contract: sell it = buy LONG at its ask, and back
+    ub, ua, db, da = (lb, la, sb, sa) if long_is_up else (sb, sa, lb, la)
+    return {"up": round((ub + ua) / 2, 4), "down": round((db + da) / 2, 4), "up_bid": ub, "up_ask": ua,
+            "down_bid": db, "down_ask": da, "source": "polymarket-us"}
+
+
+def us_yes(inst: str, px: float) -> float:
+    """Polymarket US prices EVERY order and fill in LONG (Yes) terms, SHORT orders included (checked against the
+    account's own order history on Nov 30): a SHORT (Down) price p is the LONG price 1 - p. Works both ways."""
+    return round(px, 4) if inst == "LONG" else round(1 - px, 4)
+
+
+def us_position(slug: str, client: Any = None) -> Optional[float]:
+    """Signed net position in one US market: + = LONG contracts held, - = SHORT. 0.0 if the (complete) list doesn't
+    mention it, None if it can't be read."""
+    d = to_plain((client or get_client()).portfolio.positions())
+    if not isinstance(d, dict):
+        return None
+    pos = d.get("positions") or {}
+    items = list(pos.items()) if isinstance(pos, dict) else [(None, x) for x in pos]
+    for key, p in items:
+        p = to_plain(p)
+        if not isinstance(p, dict):
+            continue
+        s = p.get("marketSlug") or (p.get("marketMetadata") or {}).get("slug") or key
+        if s == slug or key == slug:
+            print("USPOS " + _jline({"slug": slug, "position": p}, 900), flush=True)
+            return _num(p.get("netPosition"))
+    return 0.0 if d.get("eof", True) else None
+
+
+def wait_position(slug: str, expect: Optional[float], secs: float = 2.5) -> Optional[float]:
+    """Read the position until it shows `expect` (fills can take a moment to appear) or time runs out. With
+    expect=None (the fill is unknown) it watches the whole time and returns the last reading."""
+    end, got = time.time() + secs, None
+    while True:
+        try:
+            got = us_position(slug)
+        except Exception:  # noqa: BLE001
+            got = None
+        if (expect is not None and got is not None and abs(got - expect) < 1e-6) or time.time() >= end:
+            return got
+        time.sleep(0.3)
+
+
+def fills(resp: Dict[str, Any], oid: Optional[str], want: float):
+    """(filled qty, average LONG price, fee) from the create-order response, or by asking for the order afterwards.
+    Prices come back in LONG terms for every order."""
+    ex = resp.get("executions") if isinstance(resp, dict) else None
     q = px = 0.0
     for e in ex or []:
         if isinstance(e, dict) and str(e.get("type", "")).endswith(("FILL", "PARTIAL_FILL")):
@@ -1396,52 +1465,76 @@ def fills(resp: Any, oid: Optional[str], want: float):
             if n > 0 and p is not None:
                 q += n
                 px += n * p
-    if q > 0:
-        return q, px / q
-    if not oid:
-        return None, None
-    client, end, got, avg = get_client(), time.time() + LIVE_FILL_WAIT, None, None
-    while time.time() < end:
-        try:
-            o = to_plain(client.orders.retrieve(oid))
-            o = o.get("order", o) if isinstance(o, dict) else {}
-            got, avg = _num(o.get("cumQuantity")), _num(o.get("avgPx"))
-            state = str(o.get("state", ""))
-            if got is not None and (got >= want or state.endswith(("FILLED", "CANCELED", "EXPIRED", "REJECTED"))):
+    fee = None
+    if oid:
+        client, end = get_client(), time.time() + LIVE_FILL_WAIT
+        while time.time() < end:
+            try:
+                o = to_plain(client.orders.retrieve(oid))
+                o = o.get("order", o) if isinstance(o, dict) else {}
+                got, avg = _num(o.get("cumQuantity")), _num(o.get("avgPx"))
+                fee = _num(o.get("commissionNotionalTotalCollected"))
+                state = str(o.get("state", ""))
+                if got is not None and (got >= want or state.endswith(("FILLED", "CANCELED", "EXPIRED", "REJECTED"))):
+                    return got, avg, fee
+            except Exception:  # noqa: BLE001
                 break
-        except Exception:  # noqa: BLE001
-            break
-        time.sleep(0.3)
-    return got, avg
+            time.sleep(0.3)
+    if q > 0:
+        return q, px / q, fee
+    return None, None, fee
+
+
+def _send(payload: Dict[str, Any], what: str) -> Dict[str, Any]:
+    if LIVE_SYNC:
+        payload["synchronousExecution"] = True
+    try:
+        resp = to_plain(get_client().orders.create(payload))
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"Polymarket rejected the {what} [{payload['marketSlug']} {payload['intent']} "
+                           f"{payload['quantity']} @ {payload['price']['value']} (Up price) {payload['tif']}]: "
+                           f"{describe_exc(e)}") from e
+    print("USORDER " + _jline({"sent": payload, "got": resp}, 1500), flush=True)
+    return resp if isinstance(resp, dict) else {}
 
 
 def live_buy(route: Dict[str, Any], side: str, ref_price: float, stake: float) -> Dict[str, Any]:
-    """Immediate-or-cancel buy on the US exchange, priced off the US book but never far above the signal price."""
+    """Immediate-or-cancel buy on the US exchange, priced off the US book but never far above the signal price.
+    Only counts what the exchange's own position shows afterwards."""
     slug, inst = route[side]
-    us_ask = us_side_px(slug, inst, "buy")
+    us_ask = us_side_px(slug, inst, "buy")  # in this side's terms
     if us_ask is None:
         raise RuntimeError(f"nobody is selling {side} on Polymarket US right now ({slug})")
     if abs(us_ask - ref_price) > LIVE_MAX_GAP:  # the two venues disagree: my win-chance math doesn't apply on US
         raise RuntimeError(f"{side} costs {us_ask * 100:.0f}% on Polymarket US vs {ref_price * 100:.0f}% on the signal "
                            f"feed, more than {LIVE_MAX_GAP * 100:.0f} pts apart, so I skipped it (the US round may be "
                            f"measured from a different starting price)")
-    limit = min(0.99, round(us_ask + LIVE_SLIPPAGE, 2))
+    limit = min(0.99, round(us_ask + LIVE_SLIPPAGE, 2))  # the most I'll pay for this side
     qty = int(stake // limit)
     if qty < 1:
         raise RuntimeError(f"${stake:.2f} can't buy one {side} contract at {limit * 100:.0f}%")
+    before = us_position(slug)
+    if before is None:
+        raise RuntimeError("couldn't read your Polymarket US positions, so no order was sent")
+    if abs(before) > 1e-9:
+        raise RuntimeError(f"your Polymarket US account already holds {before:+g} contracts in this round "
+                           f"(+ Up / - Down); I won't add to a position I didn't open")
     payload = {"marketSlug": slug, "intent": f"ORDER_INTENT_BUY_{inst}", "type": "ORDER_TYPE_LIMIT",
-               "price": {"value": f"{limit:.2f}", "currency": "USD"}, "quantity": qty, "tif": LIVE_TIF}
-    if LIVE_SYNC:
-        payload["synchronousExecution"] = True
-    try:
-        resp = get_client().orders.create(payload)
-    except Exception as e:  # noqa: BLE001
-        raise RuntimeError(f"Polymarket rejected the order [{slug} {payload['intent']} {qty} @ {limit:.2f} "
-                           f"{LIVE_TIF}]: {describe_exc(e)}") from e
+               "price": {"value": f"{us_yes(inst, limit):.2f}", "currency": "USD"}, "quantity": qty, "tif": LIVE_TIF}
+    resp = _send(payload, "order")
     oid = order_id(resp)
-    q, avg = fills(resp, oid, qty)
-    return {"order_id": oid, "slug": slug, "inst": inst, "limit": limit, "qty": qty, "filled": q,
-            "avg": avg if avg is not None else us_ask}
+    q, avg_yes, fee = fills(resp, oid, qty)
+    sign = 1 if inst == "LONG" else -1
+    after = wait_position(slug, sign * q if q is not None else None)
+    if after is None:
+        raise LiveMismatch(f"I sent a {side} buy but couldn't read the position afterwards. Check the Polymarket app.")
+    held = after * sign  # contracts of THIS side the exchange says I hold
+    if held < -1e-9 or (q is not None and abs(held - q) > 1e-6):
+        raise LiveMismatch(f"after buying {side} the exchange shows a position of {after:+g} (+ Up / - Down) but the "
+                           f"order reported {q if q is not None else 'no'} fill. Check the Polymarket app.")
+    avg = us_yes(inst, avg_yes) if avg_yes is not None else limit
+    return {"order_id": oid, "slug": slug, "inst": inst, "limit": limit, "qty": qty, "filled": max(0.0, held),
+            "avg": avg, "fee": fee}
 
 
 def live_cancel(oid: Optional[str], slug: str) -> None:
@@ -1453,30 +1546,39 @@ def live_cancel(oid: Optional[str], slug: str) -> None:
 
 
 def live_sell(pos: Dict[str, Any], ref_price: float) -> Dict[str, Any]:
-    """Immediate-or-cancel sell of the whole position. Returns how much actually sold and at what average price."""
+    """Immediate-or-cancel sell of what the exchange says is held for this trade, never more: on Polymarket US a
+    sell of contracts you don't hold OPENS the opposite bet (Nov 30: a 'sell Down' with nothing held bought Up)."""
     slug, inst = pos["slug"], pos.get("inst", "LONG")
+    sign = 1 if inst == "LONG" else -1
+    net = us_position(slug)
+    if net is None:
+        raise RuntimeError("couldn't read the position on Polymarket US, so I didn't send a sell blind")
+    held = net * sign
+    if held <= 1e-9:
+        return {"order_id": None, "filled": 0.0, "nothing_held": True, "net": net}
+    qty = int(round(min(held, pos["shares"])))
+    if qty < 1:
+        return {"order_id": None, "filled": 0.0, "nothing_held": True, "net": net}
     try:
-        us_bid = us_side_px(slug, inst, "sell")
+        us_bid = us_side_px(slug, inst, "sell")  # this side's terms
     except Exception:  # noqa: BLE001
         us_bid = None
     px = us_bid if us_bid is not None else ref_price
-    limit = max(0.01, round(px - LIVE_SLIPPAGE, 2))
-    qty = int(round(pos["shares"]))
+    limit = max(0.01, round(px - LIVE_SLIPPAGE, 2))  # the least I'll accept for this side
     payload = {"marketSlug": slug, "intent": f"ORDER_INTENT_SELL_{inst}", "type": "ORDER_TYPE_LIMIT",
-               "price": {"value": f"{limit:.2f}", "currency": "USD"}, "quantity": qty, "tif": LIVE_TIF}
-    if LIVE_SYNC:
-        payload["synchronousExecution"] = True
-    try:
-        resp = get_client().orders.create(payload)
-    except Exception as e:  # noqa: BLE001
-        raise RuntimeError(f"Polymarket rejected the sell [{slug} {payload['intent']} {qty} @ {limit:.2f}]: "
-                           f"{describe_exc(e)}") from e
+               "price": {"value": f"{us_yes(inst, limit):.2f}", "currency": "USD"}, "quantity": qty, "tif": LIVE_TIF}
+    resp = _send(payload, "sell")
     oid = order_id(resp)
-    q, avg = fills(resp, oid, qty)
-    if q is None:  # the SDK can't tell us; assume it went through at the limit (logged)
-        add_log("WARNING: could not confirm the sell fill, assuming it filled.")
-        q, avg = float(qty), limit
-    return {"order_id": oid, "filled": q, "avg": avg if avg is not None else limit}
+    q, avg_yes, fee = fills(resp, oid, qty)
+    after = wait_position(slug, net - sign * q if q is not None else None)
+    if after is None:
+        raise LiveMismatch("I sent a sell but couldn't read the position afterwards. Check the Polymarket app.")
+    sold = held - after * sign
+    if after * sign < -1e-9 or sold < -1e-9 or (q is not None and abs(sold - q) > 1e-6):
+        raise LiveMismatch(f"after selling, the exchange shows a position of {after:+g} (+ Up / - Down); I expected "
+                           f"{net - sign * (q or 0.0):+g}. Check the Polymarket app.")
+    avg = us_yes(inst, avg_yes) if avg_yes is not None else limit
+    return {"order_id": oid, "filled": max(0.0, sold), "avg": avg, "fee": fee}
 
 
 # ============================================================== ACCOUNT ==
@@ -1595,17 +1697,19 @@ async def open_position(side: str, quote: Dict[str, Any], *, manual: bool, confi
                 raise RuntimeError(f"live stake is only ${stake:.2f} (set by {limiter}), not enough for one contract "
                                    f"at about {pc(price)}")
             route = await asyncio.to_thread(us_find_route, ws)
-            order = await asyncio.to_thread(live_buy, route, side, price, stake)
+            try:
+                order = await asyncio.to_thread(live_buy, route, side, price, stake)
+            except LiveMismatch as e:
+                live_halt(str(e))
+                raise
             slug = order["slug"]
-            filled = order["filled"]
-            if filled is None:
-                add_log("WARNING: could not verify the fill with the SDK, assuming a full fill.")
-                filled = order["qty"]
-            elif filled <= 0:
+            filled = float(order["filled"])  # what the exchange's own position shows, never assumed
+            if filled <= 0:
                 await asyncio.to_thread(live_cancel, order.get("order_id"), slug)
                 raise RuntimeError(f"no fill: nobody sold {side} at {order['limit'] * 100:.0f}% or better, so nothing was bought")
-            shares: float = float(filled)
-            price = float(order["avg"])  # what we really paid on the US exchange
+            shares: float = filled
+            price = float(order["avg"])  # what we really paid on the US exchange, in this side's terms
+            st["us_watch"][slug] = ws + WINDOW + 60  # follow this market's US prices while the trade is open
         else:
             shares = stake / price
         now = time.time()
@@ -1624,6 +1728,9 @@ async def open_position(side: str, quote: Dict[str, Any], *, manual: bool, confi
             "tp_at": round(min(cfg["max_tp_price"], price + cfg["take_profit"]), 4),
             "rev_at": [cfg["rev_exit_pct"], cfg["rev_window_sec"]], "why": why[:300],
         }
+        if mode == "live":
+            pos["price_source"] = "polymarket-us"
+            pos["fee_paid"] = order.get("fee")  # the exchange's real fee for the buy (None if it didn't say)
         st["position"] = pos
         save_state()  # an open position survives a restart
         add_log(f"[{mode.upper()}] BUY {side} @ {price:.2f} x{shares:.2f} (${pos['stake']:.2f}) "
@@ -1660,7 +1767,21 @@ async def close_position(price: float, reason: str, settle: bool = False,
         info: Dict[str, Any] = {}
         if pos["mode"] == "live" and not settle:
             try:
-                info = await asyncio.to_thread(live_sell, pos, price)
+                try:
+                    info = await asyncio.to_thread(live_sell, pos, price)
+                except LiveMismatch as e:
+                    live_halt(str(e))
+                    raise
+                if info.get("nothing_held"):  # the exchange holds none of this trade: book it closed, stop live
+                    live_halt(f"Winston thought it held {pos['shares']:g} {pos['side']} but Polymarket US shows a position "
+                              f"of {info.get('net', 0):+g} (+ Up / - Down) in this round. Check the Polymarket app.")
+                    trade = {**pos, "exit": pos["entry"], "reason": "not held on the exchange (no sell sent)", "pnl": 0.0,
+                             "fee": 0.0, "closed_at": time.time(), "held_sec": round(time.time() - pos["opened_at"], 1),
+                             "btc_at_exit": btc_adj(), "settled": False}
+                    st["trades"].append(trade)
+                    st["position"] = None
+                    save_state()
+                    return trade
                 filled = float(info.get("filled") or 0)
                 if filled <= 0:
                     raise RuntimeError(f"the sell didn't fill (no buyers near {pc(price)})")
@@ -1692,6 +1813,8 @@ async def close_position(price: float, reason: str, settle: bool = False,
                     raise HTTPException(status_code=502, detail=f"Live close failed: {e}")
                 return None
         fee = pos["stake"] * pos["fee_pct"] / 100.0
+        if pos["mode"] == "live" and pos.get("fee_paid") is not None and (settle or info.get("fee") is not None):
+            fee = float(pos["fee_paid"]) + float(info.get("fee") or 0.0)  # the exchange's real fees, buy + sell
         pnl = pos["shares"] * (price - pos["entry"]) - fee
         now = time.time()
         trade = {**pos, "exit": round(price, 4), "reason": reason, "pnl": round(pnl, 4), "fee": round(fee, 4),
@@ -1803,6 +1926,18 @@ async def manage_position(q: Dict[str, Any], elapsed: float, move: float) -> Non
     """Exits are driven by the target-to-BTC gap first, contract price second (rules live in strategy.py)."""
     pos, now = st["position"], time.time()
     side = pos["side"]
+    ecfg = cfg
+    if pos["mode"] == "live":
+        # A live trade is sold on Polymarket US, so its exits watch Polymarket US prices (the main feed can sit 20
+        # points away for a few seconds), and it is never ridden to the end: the two venues settle differently.
+        st["us_watch"].setdefault(pos["slug"], pos["window_start"] + WINDOW + 60)  # e.g. after a restart
+        uq = us_quote(pos)
+        if uq is None and elapsed < cfg["force_exit_sec"]:
+            think(f"hold{pos['id']}:usq", f"Holding live {side}: waiting for fresh Polymarket US prices before deciding "
+                                          f"to sell.", "info")
+            return
+        q = uq or q
+        ecfg = {**cfg, "hold_to_settle_price": 1.0}
     if q["source"] == "estimated":
         think(f"hold{pos['id']}:blind", f"Holding {side}: no real market price right now, so I won't sell at a guess. "
                                         f"I'll act as soon as real prices are back.", "info")
@@ -1810,7 +1945,7 @@ async def manage_position(q: Dict[str, Any], elapsed: float, move: float) -> Non
     mid, bid = q[side.lower()], fill_px(q, side, "sell")
     same = price_class(q["source"]) == price_class(pos["price_source"])
     recent = [p[1] + st["basis"] for p in st["history"][-12:]]
-    reason, state = strat.exit_reason(cfg, pos, q, elapsed, move, now, same, recent)
+    reason, state = strat.exit_reason(ecfg, pos, q, elapsed, move, now, same, recent)
     if reason:
         if now - st["close_fail_ts"] >= 3:
             await close_position(bid, reason)
@@ -2668,6 +2803,11 @@ def us_audit() -> List[str]:
         meths = [m for m in dir(obj) if not m.startswith("_") and callable(getattr(obj, m, None))]
         if meths and not callable(obj):
             out.append(f"client.{ns}: {meths[:30]}")
+    for tname in ("CreateOrderParams", "ClosePositionParams", "PreviewOrderParams", "GetUserPositionsParams"):
+        for modname in ("polymarket_us.types.orders", "polymarket_us.types.portfolio"):
+            t = getattr(sys.modules.get(modname), tname, None)
+            if t is not None:
+                out.append(f"type {tname}: {getattr(t, '__annotations__', {})}")
     for path in ("orders.create", "orders.close_position", "orders.list", "portfolio.positions",
                  "portfolio.activities", "orders.preview"):
         obj = client
@@ -2726,6 +2866,43 @@ def _activity_line(a: Dict[str, Any]) -> str:
     return f"{a.get('type')} " + _jline({k: v for k, v in a.items() if k != "type"}, 700)
 
 
+async def us_live_task() -> None:
+    """While a live trade is open: poll its Polymarket US market about twice a second (its exits use those prices).
+    Every 20 s while the owner's live trade is open: check the exchange still shows exactly that position."""
+    last_rec = 0.0
+    while True:
+        await asyncio.sleep(0.5)
+        now = time.time()
+        for slug, exp in list(st["us_watch"].items()):
+            if now > exp:
+                st["us_watch"].pop(slug, None)
+                st["usq"].pop(slug, None)
+                continue
+            try:
+                bid, ask = await asyncio.to_thread(us_bbo, slug)
+                st["usq"][slug] = {"ts": time.time(), "bid": bid, "ask": ask}
+            except Exception:  # noqa: BLE001
+                pass
+        if now - last_rec < 20:
+            continue
+        last_rec = now
+        async with as_user(OWNER):
+            pos = dict(st["position"]) if st["position"] else None
+            client = st["client"] if pos and pos.get("mode") == "live" else None
+        if not client or not pos or now - pos["opened_at"] < 10:
+            continue
+        try:
+            net = await asyncio.to_thread(us_position, pos["slug"], client)
+        except Exception:  # noqa: BLE001
+            continue
+        sign = 1 if pos.get("inst", "LONG") == "LONG" else -1
+        if net is not None and abs(net - sign * pos["shares"]) > 1e-6:
+            async with as_user(OWNER):
+                if st["position"] and st["position"].get("id") == pos["id"]:
+                    live_halt(f"the exchange shows a position of {net:+g} (+ Up / - Down) but Winston's open trade is "
+                              f"{pos['shares']:g} {pos['side']}. Check the Polymarket app.")
+
+
 async def us_audit_task() -> None:
     await asyncio.sleep(40)
     async with as_user(OWNER):
@@ -2776,7 +2953,7 @@ async def lifespan(_app: FastAPI):
               f"*** Set ADMIN_TOKEN in your environment to keep it (required for live trading).\n", flush=True)
     tasks = [asyncio.create_task(f()) for f in
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
-              lab_task, us_scan_task, us_audit_task)]
+              lab_task, us_scan_task, us_audit_task, us_live_task)]
     try:
         yield
     finally:
@@ -2855,6 +3032,8 @@ def position_view() -> Optional[Dict[str, Any]]:
     if not pos:
         return None
     q = st["last_quote"] or {}
+    if pos["mode"] == "live":
+        q = us_quote(pos) or q  # what it's really worth: Polymarket US, where it would be sold
     k = pos["side"].lower()
     view = dict(pos)
     view["current"] = q.get(k)
