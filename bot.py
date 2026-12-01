@@ -3411,6 +3411,8 @@ async def us_lab_task() -> None:
     await asyncio.sleep(float(os.environ.get("USLAB_START_DELAY_SEC", "600")))
     while True:
         if POLY_SDK and os.environ.get("POLYMARKET_KEY_ID"):
+            while USLAB["running"] or st["lab_running"] or FIX["running"]:
+                await asyncio.sleep(60)  # another lab is busy: wait for it rather than skip 3 hours
             await run_us_lab()
         await asyncio.sleep(3 * 3600)
 
