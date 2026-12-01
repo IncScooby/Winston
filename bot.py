@@ -1231,8 +1231,20 @@ def us_compare_log() -> None:
             bid, ask = (None if ask is None else round(1 - ask, 4)), (None if bid is None else round(1 - bid, 4))
     except Exception as e:  # noqa: BLE001
         miss = st.get("us_last_miss") or {}
-        print(f"USCMP {us_event_slug(ws)}: {str(e)[:200]} | lookups {json.dumps(miss.get('per_attempt'), default=str)[:600]}",
-              flush=True)
+        state = ""
+        try:  # what the exchange says about this round's market (open? closed? trading?)
+            ev = to_plain(market_client().events.retrieve_by_slug(us_event_slug(ws)))
+            ev = ev.get("event", ev) if isinstance(ev, dict) else {}
+            skip = {"description", "icon", "image", "rules", "markets", "series", "tags", "eventMetadata"}
+            ms = [{k: v for k, v in to_plain(m).items() if k not in skip and not isinstance(v, (list, dict))}
+                  for m in (ev.get("markets") or []) if isinstance(to_plain(m), dict)]
+            state = " | event " + json.dumps({k: v for k, v in ev.items() if k not in skip
+                                              and not isinstance(v, (list, dict))}, default=str)[:500] \
+                    + " | markets " + json.dumps(ms, default=str)[:900]
+        except Exception as e2:  # noqa: BLE001
+            state = f" | event lookup: {str(e2)[:120]}"
+        print(f"USCMP {us_event_slug(ws)}: {str(e)[:200]} | lookups {json.dumps(miss.get('per_attempt'), default=str)[:400]}"
+              + state, flush=True)
         return
     up = None if q.get("up") is None else round(q["up"] / max(1e-9, q["up"] + q["down"]), 3)
     print(f"USCMP {slug}: US Up bid {bid} ask {ask} | main feed Up {up} (bid {q.get('up_bid')} ask {q.get('up_ask')}) "
