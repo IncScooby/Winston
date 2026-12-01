@@ -677,6 +677,7 @@ function liveSummary(d){const L=[],ok=b=>b?"OK  ":"NO  ",p=x=>x==null?"-":Math.r
  L.push(ok(!!d.direction_learned)+"Which US contract is Up: "+(d.direction_learned?("learned (LONG = "+d.direction_learned+")"):"still learning (needs two clear-cut rounds)"));
  if(d.account)L.push("OK  Balance: $"+Number(d.account.buying_power??d.account.cash??0).toFixed(2));else L.push("NO  Balance: "+(d.account_error||"unknown"));
  if(d.live_stake)L.push(ok(d.live_stake.enough_for_one)+"Live stake per trade: $"+d.live_stake.usd.toFixed(2)+" (limited by "+d.live_stake.limited_by+")"+(d.live_stake.max_price?(d.live_stake.enough_for_one?", enough for 1 contract at up to "+Math.round(d.live_stake.max_price*100)+"%":", not enough for 1 contract at "+Math.round(d.live_stake.max_price*100)+"%"):""));
+ if(d.live_lock)L.push("NO  "+d.live_lock);
  L.push(ok(!d.live_trading)+"Live trading switch: "+(d.live_trading?"ON":"off (turn on with GO LIVE when everything above says OK)"));
  return L.join("\n")}
 $("liveChk").onclick=async()=>{const o=$("liveOut");o.hidden=false;o.textContent="Checking (no order is placed)...";try{const r=await fetch(API+"/live-check",{headers:{"X-Admin-Token":TOKEN}});if(!r.ok){o.textContent="Check failed ("+r.status+")";return}const d=await r.json();o.textContent=liveSummary(d)+"\n\nDetails:\n"+JSON.stringify(d,null,1)}catch(e){o.textContent="Check failed: "+e.message}};

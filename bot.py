@@ -82,6 +82,11 @@ LIVE_TIF = os.environ.get("LIVE_TIF", "TIME_IN_FORCE_IMMEDIATE_OR_CANCEL")  # fi
 LIVE_MAX_GAP = float(os.environ.get("LIVE_MAX_PRICE_GAP", "0.04"))  # max pts the US price may be worse than the signal
 LIVE_SYNC = os.environ.get("LIVE_SYNC", "1").strip() not in ("0", "false", "no")
 LIVE_FILL_WAIT = float(os.environ.get("LIVE_FILL_WAIT_SEC", "2.5"))
+# Live trading stays locked until order handling on Polymarket US is verified: the first live trade (Nov 30) sold
+# its Down contracts with an order that left an Up position open instead. Set LIVE_UNLOCK=1 only after the fix.
+LIVE_LOCK = "" if os.environ.get("LIVE_UNLOCK") == "1" else (
+    "Live trading is locked while Winston's Polymarket US orders are being fixed. The first live sell left an Up "
+    "position open instead of closing the Down one.")
 PM_WS_URL = os.environ.get("PM_WS_URL", "wss://ws-subscriptions-clob.polymarket.com/ws/market")
 # Max age (s) before the next price source down the list is used.
 FRESH_PM_LINK, FRESH_CLOB, FRESH_TERRY, FRESH_GAMMA = 15.0, 6.0, 8.0, 15.0
@@ -2625,6 +2630,87 @@ async def us_scan_task() -> None:
         print(f"USMKT rules: could not read ({describe_exc(e)[:200]})", flush=True)
 
 
+def _jline(o: Any, n: int = 1800) -> str:
+    return json.dumps(to_plain(o), default=str)[:n]
+
+
+def us_audit() -> List[str]:
+    """READ-ONLY look at the owner's Polymarket US account and the SDK itself: which order intents / time-in-force
+    values exist and how they're documented, plus recent orders, fills, activities and positions. Written to the
+    server log as USAUDIT lines so order handling can be checked against what the exchange really did.
+    Never places, changes or cancels anything."""
+    import inspect
+    out: List[str] = []
+    try:
+        import polymarket_us as pm  # type: ignore
+    except Exception as e:  # noqa: BLE001
+        return [f"sdk not importable: {e}"]
+    out.append(f"sdk version {getattr(pm, '__version__', '?')} file {getattr(pm, '__file__', '?')}")
+    # enums / constants that say what an intent or a time-in-force means
+    seen = set()
+    for modname in [m for m in sys.modules if m == "polymarket_us" or m.startswith("polymarket_us.")]:
+        mod = sys.modules.get(modname)
+        for name in dir(mod):
+            if not re.search(r"intent|timeinforce|tif|ordertype|side|outcome", name, re.I) or name in seen:
+                continue
+            seen.add(name)
+            obj = getattr(mod, name, None)
+            members = getattr(obj, "__members__", None)
+            if members:
+                out.append(f"enum {modname}.{name}: {list(members)[:20]}")
+            elif isinstance(obj, (str, int)):
+                out.append(f"const {modname}.{name} = {obj!r}")
+            elif getattr(obj, "__doc__", None) and inspect.isclass(obj):
+                out.append(f"class {modname}.{name}: {str(obj.__doc__)[:400]!r}")
+    client = get_client()
+    for ns in [n for n in dir(client) if not n.startswith("_")]:
+        obj = getattr(client, ns, None)
+        meths = [m for m in dir(obj) if not m.startswith("_") and callable(getattr(obj, m, None))]
+        if meths and not callable(obj):
+            out.append(f"client.{ns}: {meths[:30]}")
+    for path in ("orders.create", "orders.close_position", "orders.list", "portfolio.positions",
+                 "portfolio.activities", "orders.preview"):
+        obj = client
+        try:
+            for part in path.split("."):
+                obj = getattr(obj, part)
+        except AttributeError:
+            continue
+        try:
+            sig = str(inspect.signature(obj))
+        except (TypeError, ValueError):
+            sig = "?"
+        out.append(f"doc {path}{sig}: {str(inspect.getdoc(obj) or '')[:1500]!r}")
+    # read-only account history
+    for path, args in (("portfolio.positions", ()), ("portfolio.activities", ()), ("orders.list", ()),
+                       ("orders.open", ()), ("orders.history", ()), ("portfolio.fills", ()), ("account.activities", ())):
+        obj = client
+        try:
+            for part in path.split("."):
+                obj = getattr(obj, part)
+        except AttributeError:
+            continue
+        try:
+            res = to_plain(obj(*args))
+            out.append(f"{path}: {_jline(res, 3500)}")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"{path}: error {describe_exc(e)[:300]}")
+    return out
+
+
+async def us_audit_task() -> None:
+    await asyncio.sleep(40)
+    async with as_user(OWNER):
+        ok = linked()
+    if not ok:
+        return
+    try:
+        for line in await asyncio.to_thread(us_audit):
+            print("USAUDIT " + line, flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"USAUDIT failed: {describe_exc(e)[:300]}", flush=True)
+
+
 async def engine() -> None:
     """Event-driven: wakes on every price / order-book update, with a 250ms heartbeat for timers."""
     log_shared(f"{BOT_NAME}'s 24/7 engine started (paper mode).")
@@ -2662,7 +2748,7 @@ async def lifespan(_app: FastAPI):
               f"*** Set ADMIN_TOKEN in your environment to keep it (required for live trading).\n", flush=True)
     tasks = [asyncio.create_task(f()) for f in
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
-              lab_task, us_scan_task)]
+              lab_task, us_scan_task, us_audit_task)]
     try:
         yield
     finally:
@@ -3001,6 +3087,8 @@ async def update_config(update: ConfigUpdate, x_admin_token: str = Header(defaul
                 if value:
                     if confirm != "GO LIVE":
                         raise ValueError("Live mode needs the confirmation. Use the GO LIVE button.")
+                    if LIVE_LOCK:
+                        raise ValueError(LIVE_LOCK)
                     ok, why = live_ready()
                     if not ok:
                         raise ValueError(f"Live mode isn't ready: {why}.")
@@ -3175,6 +3263,7 @@ async def live_check(x_admin_token: str = Header(default="")):
         st["account"] = {**out["account"], "ts": time.time(), "status": "ok", "error": ""}
     except Exception as e:  # noqa: BLE001
         out["account_error"] = describe_exc(e)
+    out["live_lock"] = LIVE_LOCK
     out["direction_learned"] = os.environ.get("PM_US_LONG_IS", "").strip().upper() or st["us_long_is"]
     # judge the stake against the most Winston would ever pay (its max entry price), not this second's price:
     # near the end of a round one side sits at 99% and a $1 stake would look too small for no reason
