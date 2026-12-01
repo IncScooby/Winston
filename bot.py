@@ -1954,7 +1954,10 @@ async def close_position(price: float, reason: str, settle: bool = False,
             st["win_losses"][w] = st["win_losses"].get(w, 0) + 1
             st["side_block"].setdefault(w, set()).add(pos["side"])
         save_state()
-        add_log(f"[{pos['mode'].upper()}] SELL {pos['side']} @ {price:.2f} ({reason}) pnl ${pnl:+.2f}")
+        us = trade.get("us") or {}
+        add_log(f"[{pos['mode'].upper()}] SELL {pos['side']} @ {price:.2f} ({reason}) pnl ${pnl:+.2f}"
+                + (f" | on Polymarket US: {us['entry']:.2f} -> {us['exit']:.2f}, ${us['pnl']:+.2f} after ${us['fee']:.2f} fees"
+                   if us.get("pnl") is not None else (f" | on Polymarket US: {us.get('why')}" if us else "")))
         log_event("exit", id=pos["id"], mode=pos["mode"], side=pos["side"], exit=trade["exit"], reason=reason,
                   pnl=trade["pnl"], held_sec=trade["held_sec"], settled=settle)
         think(f"exit{trade['id']}", f"{'✅' if pnl > 0 else '❌'} Sold {pos['side']} at {pc(price)} ({reason}). "
