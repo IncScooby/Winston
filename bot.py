@@ -3267,11 +3267,11 @@ USP_FILE = DATA_DIR / "us_paper.json"
 USP_OVR = ("rev_exit_pct", "take_profit", "stop_loss", "min_entry_price", "max_entry_price", "hold_to_settle_price",
            "max_tp_price")
 # buy and sell with main Winston, resting its take-profit sells at the ask for 3 s first: the US lab's best on Dec 1
-USP_DEFAULT_V = {"exit_on": "main", "exit_maker_wait": 3}
+USP_DEFAULT_V = {"exit_on": "main", "exit_maker_wait": 3, "max_gap": 0.05}  # + skip 5+ pts dearer (lab, 16.7 h)
 USP: Dict[str, Any] = {"enabled": True, "v": dict(USP_DEFAULT_V), "stake": None, "eng": None, "ws": None,
                        "last_t": None, "saved_n": 0, "started": None}
-USP_VER = 4  # 2: buys the moment main Winston buys; 3: sells with it too (each drops the earlier results once); 4: rests
-# its take-profit sells for 3 s (keeps the results)
+USP_VER = 5  # 2: buys the moment main Winston buys; 3: sells with it too (each drops the earlier results once); 4: rests
+# its take-profit sells for 3 s; 5: skips buys 5+ pts dearer on US than main (4 and 5 keep the results)
 USLAB: Dict[str, Any] = {"running": False, "status": "not run yet"}
 USLAB_FILE = DATA_DIR / "us_lab_report.json"
 
@@ -3310,7 +3310,7 @@ def usp_load() -> None:
         return
     USP["enabled"] = bool(d.get("enabled", True))
     USP["v"] = usp_clean_v(d.get("v") or {}, USP_DEFAULT_V) if d.get("v") else dict(USP_DEFAULT_V)
-    if int(d.get("ver") or 1) < 4:
+    if int(d.get("ver") or 1) < 5:
         USP["v"] = usp_clean_v(USP_DEFAULT_V, USP["v"])  # the lab's best so far
     USP["stake"] = d.get("stake")
     USP["started"] = d.get("started")
