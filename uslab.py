@@ -503,7 +503,11 @@ def summarize(eng: USPaper, wins: List[Dict[str, Any]]) -> Dict[str, Any]:
     st = eng.stats
     ex: Dict[str, Dict[str, Any]] = {}
     for t in T:
-        k = t["reason"].split(" (")[0] if t["reason"].startswith("sold with Winston") else t["reason"]
+        k = t["reason"]
+        if k.startswith("sold with Winston ("):  # by Winston's own reason: which of its sells work on US
+            k = "with Winston: " + k[len("sold with Winston ("):].split(",")[0].rstrip(")")
+            if t.get("maker_out"):
+                k += " (resting)"
         e = ex.setdefault(k, {"n": 0, "pnl": 0.0})
         e["n"] += 1
         e["pnl"] = round(e["pnl"] + t["pnl"], 2)
@@ -511,7 +515,7 @@ def summarize(eng: USPaper, wins: List[Dict[str, Any]]) -> Dict[str, Any]:
            "win_rate": round(sum(t["pnl"] > 0 for t in T) / len(T) * 100, 1) if T else 0.0,
            "avg": round(sum(t["pnl"] for t in T) / len(T), 2) if T else 0.0,
            "older": part([t for t in T if t["ws"] < half]), "newer": part([t for t in T if t["ws"] >= half]),
-           "exits": dict(sorted(ex.items(), key=lambda kv: -kv[1]["n"])[:6]),
+           "exits": dict(sorted(ex.items(), key=lambda kv: -kv[1]["n"])[:8]),
            "avg_entry": round(sum(t["entry"] for t in T) / len(T), 3) if T else None,
            "maker_buys": {"posted": st["maker_entry_posted"], "filled": st["maker_entry_filled"]},
            "maker_sells": st["maker_tp_filled"] + st["maker_exit_filled"],

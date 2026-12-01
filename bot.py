@@ -3245,10 +3245,12 @@ async def us_audit_task() -> None:
 USP_FILE = DATA_DIR / "us_paper.json"
 USP_OVR = ("rev_exit_pct", "take_profit", "stop_loss", "min_entry_price", "max_entry_price", "hold_to_settle_price",
            "max_tp_price")
-USP_DEFAULT_V = {"exit_on": "main"}  # buy and sell with main Winston: the US lab's best on Dec 1 (16 h of US books)
+# buy and sell with main Winston, resting its take-profit sells at the ask for 3 s first: the US lab's best on Dec 1
+USP_DEFAULT_V = {"exit_on": "main", "exit_maker_wait": 3}
 USP: Dict[str, Any] = {"enabled": True, "v": dict(USP_DEFAULT_V), "stake": None, "eng": None, "ws": None,
                        "last_t": None, "saved_n": 0, "started": None}
-USP_VER = 3  # 2: buys the moment main Winston buys; 3: sells with it too (each drops the earlier results once)
+USP_VER = 4  # 2: buys the moment main Winston buys; 3: sells with it too (each drops the earlier results once); 4: rests
+# its take-profit sells for 3 s (keeps the results)
 USLAB: Dict[str, Any] = {"running": False, "status": "not run yet"}
 USLAB_FILE = DATA_DIR / "us_lab_report.json"
 
@@ -3285,12 +3287,12 @@ def usp_load() -> None:
         return
     USP["enabled"] = bool(d.get("enabled", True))
     USP["v"] = usp_clean_v(d.get("v") or {}, USP_DEFAULT_V) if d.get("v") else dict(USP_DEFAULT_V)
-    if int(d.get("ver") or 1) < 3:
-        USP["v"] = dict(USP_DEFAULT_V)  # the lab's best so far
+    if int(d.get("ver") or 1) < 4:
+        USP["v"] = usp_clean_v(USP_DEFAULT_V, USP["v"])  # the lab's best so far
     USP["stake"] = d.get("stake")
     USP["started"] = d.get("started")
     eng = uslab.USPaper({**cfg}, USP["v"], USP["stake"])
-    if int(d.get("ver") or 1) < USP_VER:
+    if int(d.get("ver") or 1) < 3:
         USP["started"] = int(time.time())
         add_log("[US PAPER] Updated: it now buys and sells the moment main Winston does. Starting a fresh count.")
     else:
