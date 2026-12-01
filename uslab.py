@@ -331,7 +331,7 @@ class USPaper:
         if xp:
             if bid >= xp["px"] + (0.01 if self.v["strict"] else 0.0) - 1e-9:
                 self.stats["maker_exit_filled"] += 1
-                self._close(xp["px"], self._why(xp["why"]) + " (resting sell)", t, taker=False)
+                self._close(xp["px"], self._why(xp["why"], resting=True), t, taker=False)
             elif t - xp["t"] >= self.v["exit_maker_wait"]:
                 self.stats["maker_exit_missed"] += 1
                 self._close(bid, self._why(xp["why"]), t, taker=True)
@@ -357,8 +357,10 @@ class USPaper:
         if reason:
             self._close(bid, reason, t, taker=True)
 
-    def _why(self, why: str) -> str:
-        return f"sold with Winston ({why})" if self.v["exit_on"] == "main" else why
+    def _why(self, why: str, resting: bool = False) -> str:
+        if self.v["exit_on"] == "main":
+            return f"sold with Winston ({why}{', resting sell' if resting else ''})"
+        return why + (" (resting sell)" if resting else "")
 
     def _close(self, px: float, reason: str, t: int, taker: bool) -> Dict[str, Any]:
         pos = self.pos
@@ -497,12 +499,6 @@ VARIANTS: List[tuple] = [
     ("Sell with Winston, take profits with a resting sell at the ask (8s)", {**WITH, "exit_maker_wait": 8}),
     ("Winston's exit rules on main prices", {"exit_on": "main_rules"}),
     ("Winston's exit rules on main prices, no quick exit", {"exit_on": "main_rules", "cfg": NOQ}),
-    ("Winston's exit rules on main prices, no quick exit, profit sells rest 3s",
-     {"exit_on": "main_rules", "exit_maker_wait": 3, "cfg": NOQ}),
-    ("Winston's exit rules on main prices, no quick exit, stop 8 pts",
-     {"exit_on": "main_rules", "cfg": {**NOQ, "stop_loss": 0.08}}),
-    ("Winston's exit rules on main prices, no quick exit, target 15 pts",
-     {"exit_on": "main_rules", "cfg": {**NOQ, "take_profit": 0.15}}),
     ("Resting buy at the bid (10s), resting sell, else sell with Winston",
      {**WITH, "entry": "maker", "maker_wait": 10, "tp": "maker"}),
     ("Resting buy (10s), resting sell, US exit rules, no quick exit",
@@ -526,10 +522,9 @@ def summarize(eng: USPaper, wins: List[Dict[str, Any]]) -> Dict[str, Any]:
     st = eng.stats
     ex: Dict[str, Dict[str, Any]] = {}
     for t in T:
-        k = t["reason"].replace(" (resting sell)", " (resting)") if not t["reason"].startswith("take profit (resting sell)") \
-            else t["reason"]
+        k = t["reason"]
         if k.startswith("sold with Winston ("):  # by Winston's own reason: which of its sells work on US
-            k = "with Winston: " + k[len("sold with Winston ("):].split(",")[0].rstrip(")")
+            k = "with Winston: " + k[len("sold with Winston ("):].rstrip(")").split(",")[0]
             if t.get("maker_out"):
                 k += " (resting)"
         e = ex.setdefault(k, {"n": 0, "pnl": 0.0})
