@@ -3176,10 +3176,12 @@ async def live_check(x_admin_token: str = Header(default="")):
     except Exception as e:  # noqa: BLE001
         out["account_error"] = describe_exc(e)
     out["direction_learned"] = os.environ.get("PM_US_LONG_IS", "").strip().upper() or st["us_long_is"]
-    q = st["last_quote"] or {}
-    ref = q.get("up_ask") or q.get("up") or 0.5
+    # judge the stake against the most Winston would ever pay (its max entry price), not this second's price:
+    # near the end of a round one side sits at 99% and a $1 stake would look too small for no reason
+    ref = float(cfg["max_entry_price"])
     stake, limiter = live_stake(ref)
-    out["live_stake"] = {"usd": round(stake, 2), "limited_by": limiter, "enough_for_one": stake >= ref + LIVE_SLIPPAGE}
+    out["live_stake"] = {"usd": round(stake, 2), "limited_by": limiter, "enough_for_one": stake >= ref + LIVE_SLIPPAGE,
+                         "max_price": round(ref + LIVE_SLIPPAGE, 2)}
     return out
 
 
