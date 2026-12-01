@@ -1239,8 +1239,19 @@ def us_compare_log() -> None:
             ms = [{k: v for k, v in to_plain(m).items() if k not in skip and not isinstance(v, (list, dict))}
                   for m in (ev.get("markets") or []) if isinstance(to_plain(m), dict)]
             state = " | event " + json.dumps({k: v for k, v in ev.items() if k not in skip
-                                              and not isinstance(v, (list, dict))}, default=str)[:500] \
-                    + " | markets " + json.dumps(ms, default=str)[:900]
+                                              and not isinstance(v, (list, dict))}, default=str)[:300] \
+                    + " | markets " + json.dumps(ms, default=str)[:500]
+            slug = "cpc-" + us_event_slug(ws)
+            mid = next((m.get("id") for m in ms if m.get("slug") == slug), None)
+            for name, fn in (("book", lambda: market_client().markets.book(slug)),
+                             ("retrieve_by_slug", lambda: market_client().markets.retrieve_by_slug(slug)),
+                             ("retrieve by id", lambda: market_client().markets.retrieve(mid)),
+                             ("bbo by id", lambda: market_client().markets.bbo(mid))):
+                try:
+                    r = to_plain(fn())
+                    state += f" | {name}: OK {json.dumps(r, default=str)[:350]}"
+                except Exception as e3:  # noqa: BLE001
+                    state += f" | {name}: {str(e3)[:100]}"
         except Exception as e2:  # noqa: BLE001
             state = f" | event lookup: {str(e2)[:120]}"
         print(f"USCMP {us_event_slug(ws)}: {str(e)[:200]} | lookups {json.dumps(miss.get('per_attempt'), default=str)[:400]}"
