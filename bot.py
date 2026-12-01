@@ -1358,11 +1358,41 @@ def live_slug() -> str:
     return r["UP"][0] if r and r.get("ok") else "not looked up yet"
 
 
-def us_bbo(slug: str):
-    """Best bid / ask of the market's LONG contract on the US exchange."""
-    d = to_plain(market_client().markets.bbo(slug))
+US_BOOK_ONLY: Dict[str, float] = {}  # markets whose quick price lookup says "not found" (about half the rounds)
+
+
+def _book_top(d: Any):
+    """Best bid / ask from a full order book response (bids and asks lists of {px: {value}, qty})."""
     md = d.get("marketData", d) if isinstance(d, dict) else {}
-    return _num(md.get("bestBid")), _num(md.get("bestAsk"))
+    def px(levels):
+        out = []
+        for lv in levels or []:
+            lv = to_plain(lv)
+            p = _num(lv.get("px", lv.get("price"))) if isinstance(lv, dict) else None
+            q = _num(lv.get("qty", lv.get("quantity"))) if isinstance(lv, dict) else None
+            if p is not None and (q is None or q > 0):
+                out.append(p)
+        return out
+    bids, asks = px(md.get("bids")), px(md.get("asks", md.get("offers")))
+    return (max(bids) if bids else None), (min(asks) if asks else None)
+
+
+def us_bbo(slug: str):
+    """Best bid / ask of the market's LONG contract on the US exchange. The quick 'bbo' lookup answers "not found"
+    for about half the rounds even while they're open and trading (seen Nov 30), so those rounds use the full
+    order book instead."""
+    if slug not in US_BOOK_ONLY:
+        try:
+            d = to_plain(market_client().markets.bbo(slug))
+            md = d.get("marketData", d) if isinstance(d, dict) else {}
+            return _num(md.get("bestBid")), _num(md.get("bestAsk"))
+        except Exception as e:  # noqa: BLE001
+            if "not found" not in str(e).lower():
+                raise
+            US_BOOK_ONLY[slug] = time.time()
+            for k in [k for k, t in US_BOOK_ONLY.items() if time.time() - t > 3600]:
+                US_BOOK_ONLY.pop(k, None)
+    return _book_top(to_plain(market_client().markets.book(slug)))
 
 
 def us_side_px(slug: str, inst: str, kind: str) -> Optional[float]:
