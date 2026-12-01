@@ -2968,7 +2968,7 @@ def us_audit() -> List[str]:
             if t is not None:
                 out.append(f"type {tname}: {getattr(t, '__annotations__', {})}")
     for path in ("orders.create", "orders.close_position", "orders.list", "portfolio.positions",
-                 "portfolio.activities", "orders.preview"):
+                 "portfolio.activities", "orders.preview", "ws.markets", "ws.private", "markets.book", "markets.bbo"):
         obj = client
         try:
             for part in path.split("."):
@@ -2980,6 +2980,23 @@ def us_audit() -> List[str]:
         except (TypeError, ValueError):
             sig = "?"
         out.append(f"doc {path}{sig}: {str(inspect.getdoc(obj) or '')[:1500]!r}")
+    # the market-data websocket: what object it returns and how to subscribe (no connection is opened here)
+    try:
+        wsobj = client.ws.markets
+        out.append(f"ws.markets type {type(wsobj).__name__}")
+        import inspect as _i
+        mod = _i.getmodule(wsobj)
+        out.append(f"ws.markets module {getattr(mod, '__name__', '?')}")
+        for modname in [m for m in sys.modules if m.startswith("polymarket_us") and "ws" in m.lower()]:
+            mm = sys.modules[modname]
+            for name in dir(mm):
+                obj = getattr(mm, name, None)
+                if _i.isclass(obj) and getattr(obj, "__module__", "") == modname:
+                    meths = {m: str(_i.signature(getattr(obj, m)))[:120] for m in dir(obj)
+                             if not m.startswith("_") and callable(getattr(obj, m, None))}
+                    out.append(f"ws class {modname}.{name}: doc={str(_i.getdoc(obj) or '')[:300]!r} methods={meths}")
+    except Exception as e:  # noqa: BLE001
+        out.append(f"ws inspect failed: {e}")
     # read-only account history
     for path, args in (("portfolio.positions", ()), ("portfolio.activities", ()), ("orders.list", ()),
                        ("orders.open", ()), ("orders.history", ()), ("portfolio.fills", ()), ("account.activities", ())):
