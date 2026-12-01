@@ -82,6 +82,9 @@ LIVE_TIF = os.environ.get("LIVE_TIF", "TIME_IN_FORCE_IMMEDIATE_OR_CANCEL")  # fi
 LIVE_MAX_GAP = float(os.environ.get("LIVE_MAX_PRICE_GAP", "0.04"))  # max pts the US price may be worse than the signal
 LIVE_SYNC = os.environ.get("LIVE_SYNC", "1").strip() not in ("0", "false", "no")
 LIVE_FILL_WAIT = float(os.environ.get("LIVE_FILL_WAIT_SEC", "2.5"))
+# Polymarket US taker fee = coef x contracts x p x (1 - p) per order. The market listing says 0.11, and Winston's first
+# live order (2 @ 40%) was charged $0.05 = 0.11 x 2 x 0.4 x 0.6, so shadow results use 0.11 unless told otherwise.
+US_FEE_COEF = float(os.environ.get("US_FEE_COEF", "0.11"))
 # Emergency lock: set LIVE_LOCK=1 in Railway to refuse GO LIVE for everyone (used Nov 30 while the Polymarket US
 # order handling was fixed; unlocked for the owner's next $1 test after the fix).
 LIVE_LOCK = "Live trading is locked by the owner (LIVE_LOCK=1)." if os.environ.get("LIVE_LOCK") == "1" else ""
@@ -413,6 +416,7 @@ st: Dict[str, Any] = {
     "logs_shared": [], "chat_shared": [], "last_kind_shared": {}, "prev_quote": None, "prev_ws": None,
     "user_ws": None, "ctx_lock": None, "mkt_client": None,
     "us_watch": {}, "usq": {},  # US markets with an open live trade -> their best bid/ask (Up terms), polled
+    "us_now": None, "us_T": {},  # this round on Polymarket US (Up bid/ask, polled ~1/s) + its estimated start price
 }
 
 
@@ -1258,8 +1262,12 @@ def us_compare_log() -> None:
               + state, flush=True)
         return
     up = None if q.get("up") is None else round(q["up"] / max(1e-9, q["up"] + q["down"]), 3)
+    usT, tgt, raw = st["us_T"].get(ws), st["window_open"], st["btc"]
+    # both start prices on the same footing (Coinbase + this round's basis), and where BTC is against each
+    est = (f" | start: main {tgt:,.2f}, US est {usT + st['basis']:,.2f} (US {usT + st['basis'] - tgt:+.1f}) | BTC now "
+           f"{raw - (tgt - st['basis']):+.1f} vs main start, {raw - usT:+.1f} vs US start" if usT and tgt and raw else "")
     print(f"USCMP {slug}: US Up bid {bid} ask {ask} | main feed Up {up} (bid {q.get('up_bid')} ask {q.get('up_ask')}) "
-          f"| learned LONG={st['us_long_is']} votes={st['us_long_votes'][-3:]}", flush=True)
+          f"| learned LONG={st['us_long_is']}" + est, flush=True)
 
 
 def us_route(ev: Any, ws: int) -> Optional[Dict[str, Any]]:
@@ -1393,6 +1401,35 @@ def us_bbo(slug: str):
             for k in [k for k, t in US_BOOK_ONLY.items() if time.time() - t > 3600]:
                 US_BOOK_ONLY.pop(k, None)
     return _book_top(to_plain(market_client().markets.book(slug)))
+
+
+def us_fee(contracts: float, p: float) -> float:
+    return round(US_FEE_COEF * contracts * p * (1 - p), 2)
+
+
+def us_start_est(ws: int) -> Optional[float]:
+    """Polymarket US starts each round at the AVERAGE of 60 BRTI prices in the minute before it (its rules), not at
+    the price at the start like the main Polymarket. Estimated from the per-second Coinbase price (BRTI is a
+    multi-exchange index that Coinbase tracks closely)."""
+    pts = [p for t, p in st["history"] if ws - 60 <= t < ws]
+    return round(sum(pts) / len(pts), 2) if len(pts) >= 40 else None
+
+
+def us_now_fresh(ws: Optional[int] = None, max_age: float = 2.5) -> Optional[Dict[str, Any]]:
+    u = st["us_now"]
+    if not u or time.time() - u["ts"] > max_age or (ws is not None and u["ws"] != ws):
+        return None
+    return u
+
+
+def us_side_now(side: str, kind: str, ws: int) -> Optional[float]:
+    """This round's price on Polymarket US for one side, right now: what it costs ('buy') or pays ('sell')."""
+    u = us_now_fresh(ws)
+    if not u:
+        return None
+    if side == "UP":
+        return u["ua"] if kind == "buy" else u["ub"]
+    return round(1 - u["ub"], 4) if kind == "buy" else round(1 - u["ua"], 4)
 
 
 def us_side_px(slug: str, inst: str, kind: str) -> Optional[float]:
@@ -1779,6 +1816,10 @@ async def open_position(side: str, quote: Dict[str, Any], *, manual: bool, confi
             "tp_at": round(min(cfg["max_tp_price"], price + cfg["take_profit"]), 4),
             "rev_at": [cfg["rev_exit_pct"], cfg["rev_window_sec"]], "why": why[:300],
         }
+        if mode == "paper":  # shadow: what the same buy would have cost on Polymarket US at this second
+            ue = us_side_now(side, "buy", ws)
+            if ue is not None and 0 < ue < 1:
+                pos["us_entry"] = round(ue, 4)
         if mode == "live":
             pos["price_source"] = "polymarket-us"
             pos["fee_paid"] = order.get("fee")  # the exchange's real fee for the buy (None if it didn't say)
@@ -1792,6 +1833,35 @@ async def open_position(side: str, quote: Dict[str, Any], *, manual: bool, confi
         think(f"entered{pos['id']}", f"🟢 {why or 'You asked for this one.'} Buying {side} with "
                                      f"${pos['stake']:.2f} [{mode.upper()}].", "go")
         return pos
+
+
+def shadow_result(pos: Dict[str, Any], price: float, settle: bool) -> Optional[Dict[str, Any]]:
+    """Shadow mode: the same paper trade priced on Polymarket US: bought at its ask, sold at its bid at the same
+    seconds, with its real taker fee on both orders. A trade held to the end is marked approximate (the US round
+    settles on a 1-minute average, which can come out differently)."""
+    ue = pos["us_entry"]
+    ux = price if settle else us_side_now(pos["side"], "sell", pos["window_start"])
+    if ux is None:
+        return {"entry": ue, "exit": None, "pnl": None, "why": "no Polymarket US price at the sell"}
+    c = pos["stake"] / ue
+    fee = us_fee(c, ue) + (0.0 if settle else us_fee(c, ux))
+    return {"entry": ue, "exit": round(ux, 4), "pnl": round(c * (ux - ue) - fee, 2), "fee": round(fee, 2),
+            "approx": bool(settle)}
+
+
+def shadow_view() -> Dict[str, Any]:
+    """Running shadow totals for this person's paper trades that have a Polymarket US price at both ends."""
+    out = {}
+    today = datetime.now(TZ).date()
+    for label, rows in (("all", st["trades"]), ("today", [t for t in st["trades"] if trade_date(t) == today])):
+        sh = [t for t in rows if t.get("mode") == "paper" and isinstance(t.get("us"), dict) and t["us"].get("pnl") is not None]
+        out[label] = {"n": len(sh), "us_pnl": round(sum(t["us"]["pnl"] for t in sh), 2),
+                      "paper_pnl": round(sum(t["pnl"] for t in sh), 2),
+                      "us_wins": sum(t["us"]["pnl"] > 0 for t in sh),
+                      "avg_gap": round(sum(t["us"]["entry"] - t["entry"] for t in sh) / len(sh) * 100, 1) if sh else None}
+    out["missing"] = sum(1 for t in st["trades"][-200:] if t.get("mode") == "paper" and isinstance(t.get("us"), dict)
+                         and t["us"].get("pnl") is None)
+    return out
 
 
 def note_streak(pos: Dict[str, Any], pnl: float) -> None:
@@ -1871,6 +1941,8 @@ async def close_position(price: float, reason: str, settle: bool = False,
         trade = {**pos, "exit": round(price, 4), "reason": reason, "pnl": round(pnl, 4), "fee": round(fee, 4),
                  "closed_at": now, "held_sec": round(now - pos["opened_at"], 1), "btc_at_exit": btc_adj(),
                  "close_order_id": info.get("order_id"), "settled": settle}
+        if pos["mode"] == "paper" and pos.get("us_entry"):
+            trade["us"] = shadow_result(pos, price, settle)
         st["trades"].append(trade)
         del st["trades"][:-2000]
         st["position"] = None
@@ -1964,6 +2036,11 @@ async def on_new_window(ws: int, elapsed: float, btc: float) -> None:
         save_state()
     st["round_terry"], st["round_mom"], st["round_terry_lean"] = None, None, None
     st["window_start"] = ws
+    est = us_start_est(ws)
+    if est:
+        st["us_T"][ws] = est
+        for k in [k for k in st["us_T"] if k < ws - 3 * WINDOW]:
+            del st["us_T"][k]
     st["basis"] = 0.0
     cb0 = price_at(ws) if elapsed <= 3 else hist_price_at(ws)
     open_price, source, partial = (cb0 if cb0 is not None else btc), "live feed", (cb0 is None and elapsed > 3)
@@ -2083,6 +2160,18 @@ async def consider_entry(q: Dict[str, Any], elapsed: float, move: float, res) ->
         think(f"entryfail{ws}:{int(now)}", f"⚠️ I wanted to buy {side} but it failed: {e}", "loss")
 
 
+def us_tick_fields() -> Dict[str, Any]:
+    """Polymarket US for the same second (Up bid/ask) and its estimated start price, when known."""
+    out: Dict[str, Any] = {}
+    u = us_now_fresh(st["window_start"])
+    if u:
+        out["usb"], out["usa"] = u["ub"], u["ua"]
+    t = st["us_T"].get(st["window_start"])
+    if t:
+        out["usT"] = t
+    return out
+
+
 def record_tick(ts: int, btc: float, q: Dict[str, Any]) -> None:
     """One JSON line per second with everything the strategy saw, so backtest.py can replay REAL market data.
     Buffered and flushed every 20s; file rotates at 40 MB."""
@@ -2092,7 +2181,7 @@ def record_tick(ts: int, btc: float, q: Dict[str, Any]) -> None:
         "ts": ts, "ws": st["window_start"], "btc": round(btc, 2), "basis": round(st["basis"], 2),
         "target": st["window_open"], "up": q.get("up"), "down": q.get("down"), "ub": q.get("up_bid"),
         "ua": q.get("up_ask"), "db": q.get("down_bid"), "da": q.get("down_ask"), "src": q.get("source"),
-        "partial": st["partial"]}, separators=(",", ":")))
+        "partial": st["partial"], **us_tick_fields()}, separators=(",", ":")))
     if len(st["tick_buf"]) >= 20:
         buf, st["tick_buf"] = st["tick_buf"], []
         try:
@@ -2917,13 +3006,47 @@ def _activity_line(a: Dict[str, Any]) -> str:
     return f"{a.get('type')} " + _jline({k: v for k, v in a.items() if k != "type"}, 700)
 
 
+async def poll_us_now() -> None:
+    """Shadow mode: this round's Polymarket US price (Up bid/ask), about once a second, for the recording and for
+    pricing every paper trade on the US exchange too. Read-only."""
+    ws = window_of(time.time())
+    if time.time() - ws < 2:
+        return
+    route = st["us_routes"].get(ws)
+    if not (route and route.get("ok")):
+        if time.time() - st.get("us_route_try", 0.0) < 5:
+            return
+        st["us_route_try"] = time.time()
+        try:
+            route = await asyncio.to_thread(us_find_route, ws)
+        except Exception:  # noqa: BLE001
+            return
+    slug, inst = route["UP"]
+    try:
+        bid, ask = await asyncio.to_thread(us_bbo, slug)
+    except Exception:  # noqa: BLE001
+        return
+    if bid is None or ask is None:
+        return
+    ub, ua = (bid, ask) if inst == "LONG" else (round(1 - ask, 4), round(1 - bid, 4))
+    st["us_now"] = {"ws": ws, "slug": slug, "ub": ub, "ua": ua, "ts": time.time()}
+
+
 async def us_live_task() -> None:
-    """While a live trade is open: poll its Polymarket US market about twice a second (its exits use those prices).
-    Every 20 s while the owner's live trade is open: check the exchange still shows exactly that position."""
-    last_rec = 0.0
+    """Shadow mode: this round's Polymarket US price about once a second. While a live trade is open: its market
+    about twice a second (its exits use those prices), and every 20 s a check that the exchange still shows exactly
+    that position."""
+    last_rec = last_us = 0.0
+    keys = bool(POLY_SDK and os.environ.get("POLYMARKET_KEY_ID") and os.environ.get("POLYMARKET_SECRET_KEY"))
     while True:
         await asyncio.sleep(0.5)
         now = time.time()
+        if keys and now - last_us >= 1.0:
+            last_us = now
+            try:
+                await poll_us_now()
+            except Exception:  # noqa: BLE001
+                pass
         for slug, exp in list(st["us_watch"].items()):
             if now > exp:
                 st["us_watch"].pop(slug, None)
@@ -3205,7 +3328,7 @@ def build_state(since: Optional[int] = None, have_rev: str = "") -> Dict[str, An
                  "streak": sk, "last10": sk["last10"]},
         "logs": sorted(st["logs"][:30] + st["logs_shared"][:30], reverse=True)[:30],
         "lab": {"status": st["lab_status"], "running": st["lab_running"]},
-        "me": me_view(), "prefs": st["prefs"],
+        "me": me_view(), "prefs": st["prefs"], "shadow": shadow_view(),
     }
     if have_rev != rev:  # first load, or the schema / presets changed
         out["schema"], out["preset_keys"] = SCHEMA_JSON, PRESET_KEYS

@@ -322,6 +322,7 @@ body.explain .tipOn{outline:2px solid var(--sk);outline-offset:2px}
 @keyframes bar{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
 [data-theme=vice] .sheet.story{border-color:#ff3d9a88;box-shadow:0 0 40px #ff3d9a33}
 [data-theme=vice] .btn.pri{background:linear-gradient(135deg,#ff3d9a,#ff8a4d);border-color:transparent;color:#1a0630}
+.shd{margin:0 0 10px;padding:10px 12px;border:1px solid var(--ln2);border-radius:10px;background:var(--pn2);font-size:13px;line-height:1.5}.shd>div{margin-top:4px}.shd span{display:inline-block;min-width:44px;color:var(--mu)}
 .fxl{list-style:none;margin:8px 0 0;padding:0}.fxl li{padding:10px 0;border-bottom:1px solid var(--ln)}.fxl .h{display:flex;justify-content:space-between;gap:10px;font-weight:700;font-size:14px}
 .fxl .h span:last-child{flex:none;font-size:12px;color:var(--mu)}.fxl .h .ok{color:var(--up)}.fxl .g{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:4px;font-size:12.5px;color:var(--mu)}.fxl .g b{font-family:var(--mono);font-weight:600}
 .story .dl dd{font-family:var(--ui);word-break:normal}
@@ -398,7 +399,7 @@ body.explain .tipOn{outline:2px solid var(--sk);outline-offset:2px}
 <div class="mu pro-only" style="font-size:11px">Type any exact number in the boxes. The bot server may clamp a value to its safe range.</div>
 </div>
 <div class="pane" id="p_pro"><div class="row sp"><div class="tg" id="ptf"><button data-g="60">1m</button><button data-g="300" class="on">5m</button><button data-g="900">15m</button><button data-g="3600">1h</button></div><span class="hint">Drag to pan, pinch or scroll to zoom, double-tap to reset. Hover for OHLC.</span></div><div class="cvw" style="height:470px;margin-top:8px"><canvas id="pc"></canvas></div></div>
-<div class="pane" id="p_trd"><div class="tw"><table><thead><tr><th>Closed</th><th>Mode</th><th>Side</th><th>In → out</th><th>Why</th><th style="text-align:right">Profit</th></tr></thead><tbody id="ledger"></tbody></table></div><div class="mu" id="noT" style="padding:10px 2px">No trades yet.</div></div>
+<div class="pane" id="p_trd"><div class="shd" id="shadow" data-tip="Shadow mode: every paper trade is also priced on Polymarket US, where real money trades: bought at its price there at the same second, sold at its price there when Winston sold, minus its real fees. Nothing real is traded."></div><div class="tw"><table><thead><tr><th>Closed</th><th>Mode</th><th>Side</th><th>In → out</th><th>Why</th><th style="text-align:right">Profit</th></tr></thead><tbody id="ledger"></tbody></table></div><div class="mu" id="noT" style="padding:10px 2px">No trades yet.</div></div>
 <div class="pane" id="p_str"><div class="tiles" id="tiles"></div><h3>Past leans <span class="mu" style="font-weight:500">(recorded while this page is open)</span></h3><div id="leans"></div></div>
 <div class="pane" id="p_brn"><div class="two"><div class="brain"><h4><svg class="ic"><use href="#i-radio"/></svg>Terry</h4><div id="terryTxt">…</div></div><div class="brain"><h4><svg class="ic"><use href="#i-cpu"/></svg>Winston</h4><div id="think">…</div></div></div><div class="feed" id="feed"></div></div>
 <div class="pane" id="p_log"><pre id="liveOut" class="hint" hidden style="white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto;margin:0 0 8px;padding:10px;border:1px solid var(--ln2);border-radius:10px;background:var(--pn2);font:12px var(--mono)"></pre><div class="row" style="margin-bottom:8px"><button class="btn" id="dlData">Download data (zip)</button><button class="btn" id="liveChk">Check live setup</button><button class="btn" id="labBtn">Lab report</button><span class="hint">Recorded market rows, trade events and saved state, for backtesting.</span></div><div id="labOut" class="lab" hidden></div><div class="hint" id="oddsDiag" style="margin-bottom:8px"></div><pre id="log"></pre></div>
@@ -735,6 +736,10 @@ function openLive(){if(!S)return;
 $("lmCheck").onchange=()=>$("lmGo").disabled=!($("lmCheck").checked&&S&&S.live.ready);
 $("lmCancel").onclick=()=>$("liveModal").classList.remove("show");
 $("lmGo").onclick=()=>liveGate(async()=>{try{await post("/config",{live_trading:true,confirm_live:"GO LIVE"});$("liveModal").classList.remove("show");toast("Live mode on");tick()}catch(e){toast(e.message,true)}});
+function renderShadow(sh){const e=$("shadow");if(!e)return;
+ if(!sh||!sh.all||!sh.all.n){e.innerHTML='<b>Shadow mode is on.</b> As paper trades finish, this shows what the same trades would have made on Polymarket US, with its real prices and fees.';return}
+ const row=(l,v)=>v&&v.n?`<div><span>${l}</span><b class="${cls(v.us_pnl)}">${usd(v.us_pnl)}</b> on Polymarket US vs <b class="${cls(v.paper_pnl)}">${usd(v.paper_pnl)}</b> in paper, ${v.n} trades, ${v.us_wins} won there${v.avg_gap!=null?`, buying cost ${v.avg_gap>=0?"+":""}${v.avg_gap} pts more there on average`:""}</div>`:"";
+ e.innerHTML='<b>Same trades on Polymarket US (shadow mode)</b>'+row("Today",sh.today)+row("All",sh.all)+(sh.missing?`<div class="mu">${sh.missing} recent trades had no US price when they sold, so they aren't counted.</div>`:"")}
 function openTrade(t){
  $("tmTitle").innerHTML=`<span class="side ${t.side}">${t.side}</span> ${t.mode==="live"?"Live":"Paper"} trade`;
  const n=v=>v?"$"+Number(v).toLocaleString():"–";
@@ -742,6 +747,8 @@ function openTrade(t){
  ["Odds in → out",pct(t.entry)+" → "+pct(t.exit)],["Contracts",Number(t.shares).toFixed(2)],["Stake",plain(t.stake)],["Est. fees",plain(t.fee)],
  ["BTC at open",n(t.btc_open)],["BTC at entry",n(t.btc_at_entry)],["BTC at exit",n(t.btc_at_exit)],["Move at entry",(t.move_pct_at_entry>=0?"+":"")+t.move_pct_at_entry+"%"],
  ["Signal",esc(t.signal_source)+(t.confidence!=null?" · "+t.confidence+"%":"")],["Price source",esc(t.price_source)],["Market",esc(t.slug)]];
+ if(t.us)r.push(["On Polymarket US",t.us.pnl==null?esc(t.us.why||"no US price"):`${pct(t.us.entry)} → ${pct(t.us.exit)}, <b class="${cls(t.us.pnl)}">${usd(t.us.pnl)}</b> after $${Number(t.us.fee).toFixed(2)} fees${t.us.approx?" (held to the end: approximate)":""}`]);
+ else if(t.mode==="paper")r.push(["On Polymarket US","no US price when it bought"]);
  if(t.order_id)r.push(["Entry order",esc(t.order_id)]);if(t.close_order_id)r.push(["Exit order",esc(t.close_order_id)]);
  $("tmBody").innerHTML=r.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join("");$("tmStory").hidden=!t.id;$("tmStory").onclick=()=>{$("tradeModal").classList.remove("show");openStory(t.id)};$("tradeModal").classList.add("show")}
 $("tmClose").onclick=()=>$("tradeModal").classList.remove("show");
@@ -1009,6 +1016,7 @@ function render(s){if(s.prefs&&s.prefs.view&&Date.now()-VIEWT>6000)applyView(s.p
  $("liveInfo").textContent=live?"Live P&L today: "+usd(s.live.pnl_today):"";
  $("log").textContent=(s.logs||[]).join("\n");const od=s.odds_diag||{};$("oddsDiag").textContent="Odds feed: "+(od.ws_status||"?")+(od.ws_reason?" ("+od.ws_reason+")":"")+" · order books "+(od.books||0)+" · sources this round "+JSON.stringify(od.sources_this_round||{})+(Object.keys(od.rejects_this_round||{}).length?" · rejected "+JSON.stringify(od.rejects_this_round):"");
  $("noT").style.display=s.recent_trades.length?"none":"block";
+ renderShadow(s.shadow);
  $("ledger").innerHTML=s.recent_trades.slice(0,30).map((t,i)=>`<tr data-i="${i}"><td>${clock(t.closed_at)}</td><td><span class="tag ${t.mode}">${t.mode.toUpperCase()}</span></td><td><span class="side ${t.side}">${t.side}</span></td><td>${pct(t.entry)} → ${pct(t.exit)}</td><td>${esc(t.reason)}</td><td style="text-align:right" class="${cls(t.pnl)}"><b>${usd(t.pnl)}</b></td></tr>`).join("");
  document.querySelectorAll("#ledger tr").forEach(tr=>tr.onclick=()=>openTrade(S.recent_trades[+tr.dataset.i]));
  trackLean(s);const k=streaks(s),b=s.scoreboard;
