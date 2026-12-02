@@ -3108,6 +3108,10 @@ async def us_ws_task() -> None:
                 c["no_asks"] += not has_a
                 c["empty_bids"] += has_b and bid is None
                 c["empty_asks"] += has_a and ask is None
+                nb, na = len(md.get("bids") or []), len(md.get("offers", md.get("asks")) or [])
+                c["levels"] += nb + na
+                c["small_msgs"] += (nb + na) <= 3  # a full book has many levels; 1-3 suggests a partial update
+                st.setdefault("us_ws_last", {})[slug] = (nb, na)
                 st["us_book"][slug] = {"bid": bid, "ask": ask, "ts": time.time()}
                 if slug not in shown:
                     shown.add(slug)
@@ -3244,6 +3248,29 @@ async def us_live_task() -> None:
                 if st["position"] and st["position"].get("id") == pos["id"]:
                     live_halt(f"the exchange shows a position of {net:+g} (+ Up / - Down) but Winston's open trade is "
                               f"{pos['shares']:g} {pos['side']}. Check the Polymarket app.")
+
+
+async def us_check_task() -> None:
+    """Every 30 s: the stream's best bid/ask for this round next to a fresh full order book from the REST API (USCHK
+    lines), to catch a stream that is being read wrong. The US paper account trades on the stream's prices."""
+    await asyncio.sleep(90)
+    while True:
+        await asyncio.sleep(30)
+        ws = st["window_start"]
+        if not (POLY_SDK and os.environ.get("POLYMARKET_KEY_ID")) or not ws:
+            continue
+        slug = "cpc-" + us_event_slug(ws)
+        before = dict(st["us_book"].get(slug) or {})
+        try:
+            rest = await asyncio.to_thread(lambda: _book_top(to_plain(market_client().markets.book(slug))))
+        except Exception as e:  # noqa: BLE001
+            print(f"USCHK {slug}: REST book failed: {describe_exc(e)[:160]}", flush=True)
+            continue
+        after = st["us_book"].get(slug) or {}
+        age = round(time.time() - before["ts"], 1) if before.get("ts") else None
+        print(f"USCHK +{int(time.time() - ws)}s: stream bid {before.get('bid')} ask {before.get('ask')} ({age}s old; "
+              f"last update had {(st.get('us_ws_last') or {}).get(slug)} bid/ask levels) -> after the fetch "
+              f"{after.get('bid')}/{after.get('ask')} | REST full book bid {rest[0]} ask {rest[1]}", flush=True)
 
 
 async def us_audit_task() -> None:
@@ -3530,7 +3557,7 @@ async def lifespan(_app: FastAPI):
               f"*** Set ADMIN_TOKEN in your environment to keep it (required for live trading).\n", flush=True)
     tasks = [asyncio.create_task(f()) for f in
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
-              lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task, us_lab_task)]
+              lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task, us_lab_task, us_check_task)]
     try:
         yield
     finally:
