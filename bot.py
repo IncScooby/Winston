@@ -3436,7 +3436,7 @@ USLAB_FILE = DATA_DIR / "us_lab_report.json"
 def usp_clean_v(raw: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
     """Validated US trading style (unknown keys and out-of-range values are ignored)."""
     v = {**uslab.DEFAULT_V, **{k: val for k, val in base.items() if k != "cfg"}, "cfg": dict(base.get("cfg") or {})}
-    if raw.get("decide") in ("main", "us"):
+    if raw.get("decide") in ("main", "us", "fair"):
         v["decide"] = raw["decide"]
     if raw.get("entry") in ("taker", "maker"):
         v["entry"] = raw["entry"]
@@ -3445,7 +3445,8 @@ def usp_clean_v(raw: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
     if raw.get("tp") in ("taker", "maker", "none"):
         v["tp"] = raw["tp"]
     for k, lo, hi in (("maker_wait", 2, 120), ("improve", 0.0, 0.05), ("max_gap", 0.0, 0.5), ("exit_maker_wait", 0, 30),
-                      ("early_stop", 0.0, 0.5)):
+                      ("early_stop", 0.0, 0.5), ("fair_edge", 0.0, 0.5), ("fair_from", 0, 299), ("fair_to", 0, 299),
+                      ("fair_min", 0.01, 0.99), ("fair_max", 0.01, 0.99), ("fair_stop", 0.0, 0.5)):
         if isinstance(raw.get(k), (int, float)):
             v[k] = max(lo, min(hi, raw[k]))
     if isinstance(raw.get("strict"), bool):
@@ -3473,6 +3474,7 @@ def usp_load() -> None:
     USP["stake"] = d.get("stake")
     USP["started"] = d.get("started")
     eng = uslab.USPaper({**cfg}, USP["v"], USP["stake"])
+    eng.fair_lag = 0  # live: the stream's price is the fill price (the lab fills a second later instead)
     if int(d.get("ver") or 1) < 3:
         USP["started"] = int(time.time())
         add_log("[US PAPER] Updated: it now buys and sells the moment main Winston does. Starting a fresh count.")
@@ -3511,6 +3513,7 @@ def usp_tick(q: Dict[str, Any], elapsed: float, ws: int) -> None:
         return
     if USP["eng"] is None:
         USP["eng"] = uslab.USPaper({**cfg}, USP["v"], USP["stake"])
+        USP["eng"].fair_lag = 0
         USP["started"] = USP["started"] or int(time.time())
     eng = USP["eng"]
     if USP["ws"] != ws:

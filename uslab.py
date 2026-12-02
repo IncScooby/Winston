@@ -45,6 +45,9 @@ DEFAULT_V: Dict[str, Any] = {
                           # "main_rules": Winston's exit rules with this account's changes, on the main market's prices
                           # (only with decide "main"; a resting sell at the target can still fill first)
     "strict": True,       # resting orders fill only when the price trades a cent through them
+    # decide "fair": buy when the model's win chance beats the US ask (after the fee) by fair_edge, between fair_from
+    # and fair_to seconds into the round, once a round, at a US ask between fair_min and fair_max; hold to the end
+    "fair_edge": 0.07, "fair_from": 60, "fair_to": 240, "fair_min": 0.30, "fair_max": 0.90, "fair_stop": 0.0,
     "cfg": {},            # strategy settings changed for Polymarket US (take_profit, stop_loss, rev_exit_pct, ...)
 }
 
@@ -129,6 +132,7 @@ class USPaper:
         self.raws: List[float] = []
         self.hist: List[Optional[Dict[str, Any]]] = []
         self.last_qu: Optional[Dict[str, Any]] = None
+        self.fair_pend = None
         if self.pos and self.pos.get("ws") != ws:  # a trade from an earlier round (restart): drop it
             self.pos = None
         if self.pend and self.pend.get("ws") != ws:
@@ -194,12 +198,66 @@ class USPaper:
             acted = True
         if acted:
             return
+        if self.v["decide"] == "fair":
+            self._fair(t, qu)
+            return
         if self.pend:
             self._pending(t, now, qu)
         elif self.pos:
             self._manage(t, now, qu, move)
         elif decide_us:
             self._maybe_enter(t, now, qm, qu, move)
+
+    # ----------------------------------------------------- fair value, held to the end ----
+    def fair_p_up(self, t: int) -> Optional[float]:
+        """Chance Up wins on Polymarket US: BTC (Coinbase, tracking BRTI) vs the US start price, with the round settled
+        on the AVERAGE of its last minute (which moves about a third as much as one price over that minute)."""
+        if not self.usT or not self.raws:
+            return None
+        left = WINDOW - t
+        eff = (left - 40.0) if left > 60 else left / 3.0
+        sig = S.sigma_rem_pct(self.raws, max(3.0, eff), 120, EST_VOL)
+        g = (self.raws[-1] - self.usT) / self.usT * 100
+        return min(0.98, max(0.02, S.norm_cdf(g / max(1e-9, sig))))
+
+    def _fair(self, t: int, qu) -> None:
+        """Buy the side the model gives a better chance than Polymarket US's ask (after the fee) by fair_edge, once a
+        round, inside the time window; hold it to settlement (no fee there). Optional stop: sell if the model's chance
+        for the side falls below fair_stop."""
+        v, p_up = self.v, self.fair_p_up(t)
+        if self.pos:
+            if v.get("fair_stop") and p_up is not None and qu is not None:
+                p = p_up if self.pos["side"] == "UP" else 1 - p_up
+                if p < v["fair_stop"]:
+                    self._close(qu[self.pos["side"].lower() + "_bid"], "model turned against it", t, taker=True)
+            return
+        fp = getattr(self, "fair_pend", None)
+        if fp:  # decided last second: fill at this second's price (a real order lands after the decision)
+            self.fair_pend = None
+            if qu is None:
+                self.stats["no_us_price"] += 1
+                return
+            ask = qu[fp["side"].lower() + "_ask"]
+            if ask is None or ask > fp["ask"] + 0.03 or not (v["fair_min"] <= ask <= v["fair_max"]):
+                self.stats["skipped_us_price"] += 1
+                return
+            self._open(fp["side"], ask, t, self.ws + t, fp["p"], fp["edge"], taker=True)
+            return
+        if self.sit_out or self.n_tr >= 1 or not (v["fair_from"] <= t <= v["fair_to"]) or p_up is None or qu is None:
+            return
+        side = "UP" if p_up >= 0.5 else "DOWN"
+        p, ask = (p_up if side == "UP" else 1 - p_up), qu[side.lower() + "_ask"]
+        if ask is None or not (v["fair_min"] <= ask <= v["fair_max"]):
+            return
+        edge = p - ask - (v.get("fee_k") if v.get("fee_k") is not None else US_FEE) * ask * (1 - ask)
+        if edge < v["fair_edge"]:
+            return
+        self.n_tr += 1
+        self.stats["signals"] += 1
+        if getattr(self, "fair_lag", 1):
+            self.fair_pend = {"side": side, "ask": ask, "p": round(p, 3), "edge": round(edge, 3)}
+        else:  # live: the stream's price is the price right now
+            self._open(side, ask, t, self.ws + t, round(p, 3), round(edge, 3), taker=True)
 
     # ------------------------------------------------------- following Winston ----
     def follow_buy(self, t: int, side: str, qm, qu) -> None:
@@ -548,6 +606,14 @@ VARIANTS: List[tuple] = [
      {**WITH, "max_gap": 0.05, "exit_maker_wait": 3, "early_stop": 0.04}),
     ("Only buy at 65%+ on US, resting sell, else sell with Winston",
      {**WITH, "tp": "maker", "cfg": {"min_entry_price": 0.65}}),
+    ("Hold to the end: model beats the US price by 4+ pts (60-240s)", {"decide": "fair", "fair_edge": 0.04}),
+    ("Hold to the end: model beats the US price by 7+ pts (60-240s)", {"decide": "fair", "fair_edge": 0.07}),
+    ("Hold to the end: model beats the US price by 10+ pts (60-240s)", {"decide": "fair", "fair_edge": 0.10}),
+    ("Hold to the end: model beats the US price by 15+ pts (60-240s)", {"decide": "fair", "fair_edge": 0.15}),
+    ("Hold to the end: 7+ pts, late (150-270s)", {"decide": "fair", "fair_edge": 0.07, "fair_from": 150, "fair_to": 270}),
+    ("Hold to the end: 7+ pts, early (20-150s)", {"decide": "fair", "fair_edge": 0.07, "fair_from": 20, "fair_to": 150}),
+    ("Hold to the end: 7+ pts, sell if the model drops under 25%",
+     {"decide": "fair", "fair_edge": 0.07, "fair_stop": 0.25}),
     ("Decide on Polymarket US itself, instant", {"decide": "us"}),
     ("Decide on Polymarket US itself, resting sell, no quick exit", {"decide": "us", "tp": "maker", "cfg": NOQ}),
 ]
@@ -584,6 +650,35 @@ def summarize(eng: USPaper, wins: List[Dict[str, Any]]) -> Dict[str, Any]:
     return out
 
 
+def calibration(wins: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
+    """Who predicts US rounds better at a given second: the model (BTC vs the US start, recent volatility) or the US
+    market's own price (mid)? Brier score: the average squared miss, lower is better (always saying 50% scores 0.25).
+    If the market scores better, a 'model beats the price' edge is mostly the model being wrong."""
+    out: Dict[int, Dict[str, Any]] = {}
+    for t in (60, 120, 180, 240, 280):
+        bm = bk = 0.0
+        n = 0
+        for W in wins:
+            if W["up_won"] is None or not W.get("usT"):
+                continue
+            r = W["sec"][t]
+            if not r or r.get("usb") is None or r.get("usa") is None or not r.get("raw"):
+                continue
+            eng = USPaper.__new__(USPaper)  # just the model: no account needed
+            eng.usT = W["usT"]
+            eng.raws = [x["raw"] for x in W["sec"][:t + 1] if x and x.get("raw")]
+            pm = eng.fair_p_up(t)
+            if pm is None:
+                continue
+            o = 1.0 if W["up_won"] else 0.0
+            bm += (pm - o) ** 2
+            bk += ((r["usb"] + r["usa"]) / 2 - o) ** 2
+            n += 1
+        if n:
+            out[t] = {"n": n, "model": round(bm / n, 4), "market": round(bk / n, 4)}
+    return out
+
+
 def run(d: Path, cfg: Dict[str, Any], say=print) -> Dict[str, Any]:
     t0 = time.time()
     wins = load_us_windows([d / "ticks.jsonl.1", d / "ticks.jsonl"])
@@ -593,6 +688,11 @@ def run(d: Path, cfg: Dict[str, Any], say=print) -> Dict[str, Any]:
         return rep
     rep["from"], rep["to"] = wins[0]["ws"], wins[-1]["ws"] + WINDOW
     rep["hours"] = round(len(wins) * WINDOW / 3600, 1)
+    cal = calibration(wins)
+    rep["calibration"] = cal
+    if cal:
+        say("USLAB who predicts US rounds better (Brier, lower is better; 0.25 = coin flip): " + " | ".join(
+            f"{t}s model {c['model']:.3f} vs US market {c['market']:.3f} (n{c['n']})" for t, c in cal.items()))
     follow = load_follow(d, wins)
     offs = [W for W in wins if W.get("official")]
     if offs:
@@ -624,6 +724,8 @@ def run(d: Path, cfg: Dict[str, Any], say=print) -> Dict[str, Any]:
         rep["best_if_fills_easier"] = {"pnl": opt["pnl"], "n": opt["n"]}
     # the old, too-kind timing (the snapshot from the same second), for comparison
     for x in rep["tests"]:
+        if x["v"].get("decide") == "fair":
+            continue  # its own buys already fill a second after the decision
         if x["label"].startswith("Like shadow") or (rep["best"] and x["label"] == rep["best"]["label"]):
             x["same_second"] = summarize(replay(wins, cfg, x["v"], follow, lag=0), wins)["pnl"]
             say(f"USLAB {x['label'][:60]}: ${x['pnl']:+.2f} filled a second later (used above) vs "
