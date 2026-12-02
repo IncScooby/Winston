@@ -344,7 +344,11 @@ class USPaper:
             self.stats["maker_tp_filled"] += 1
             return
         if self.v["decide"] == "main" and self.v["exit_on"] == "main":
-            return  # it sells when main Winston sells (or the resting sell fills first, or the round settles)
+            es, qm = self.v.get("early_stop"), getattr(self, "last_qm", None)
+            if es and qm and pos["ref"]["entry"] - qm[pos["side"].lower()] >= es - 1e-9:
+                # the US book falls further than main in a drop: get out once main is es points down
+                self._close(bid, "early stop (main price down)", t, taker=True)
+            return  # else it sells when main Winston sells (or the resting sell fills first, or the round settles)
         recent = (self.raws if self.v["decide"] == "us" else self.prices)[-12:]
         if self.v["exit_on"] == "main_rules" and self.v["decide"] == "main":
             # Winston's exit rules (with this account's changes) judged on the main market's prices, sold on US
@@ -499,11 +503,8 @@ VARIANTS: List[tuple] = [
     ("Instant buy, resting sell, US exit rules", {"tp": "maker"}),
     ("Instant buy and sell, US exit rules", {}),
     ("Sell with Winston, take profits with a resting sell at the ask (3s)", {**WITH, "exit_maker_wait": 3}),
-    ("Sell with Winston, take profits with a resting sell at the ask (8s)", {**WITH, "exit_maker_wait": 8}),
     ("Sell with Winston, resting take-profit sell (3s), sell at once if the bid slips",
      {**WITH, "exit_maker_wait": 3, "exit_maker_guard": True}),
-    ("Sell with Winston, resting take-profit sell (8s), sell at once if the bid slips",
-     {**WITH, "exit_maker_wait": 8, "exit_maker_guard": True}),
     ("Winston's exit rules on main prices", {"exit_on": "main_rules"}),
     ("Winston's exit rules on main prices, no quick exit", {"exit_on": "main_rules", "cfg": NOQ}),
     ("Resting buy at the bid (10s), resting sell, else sell with Winston",
@@ -517,6 +518,10 @@ VARIANTS: List[tuple] = [
      {**WITH, "max_gap": 0.05, "exit_maker_wait": 3}),
     ("Skip when US costs 8+ pts more, sell with Winston, profit sells rest 3s",
      {**WITH, "max_gap": 0.08, "exit_maker_wait": 3}),
+    ("Skip 5+ pts dearer, rest profit sells 3s, early stop when main is 3 pts down",
+     {**WITH, "max_gap": 0.05, "exit_maker_wait": 3, "early_stop": 0.03}),
+    ("Skip 5+ pts dearer, rest profit sells 3s, early stop when main is 4 pts down",
+     {**WITH, "max_gap": 0.05, "exit_maker_wait": 3, "early_stop": 0.04}),
     ("Only buy at 65%+ on US, resting sell, else sell with Winston",
      {**WITH, "tp": "maker", "cfg": {"min_entry_price": 0.65}}),
     ("Decide on Polymarket US itself, instant", {"decide": "us"}),

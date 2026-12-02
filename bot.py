@@ -3287,7 +3287,8 @@ def usp_clean_v(raw: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
         v["exit_on"] = raw["exit_on"]
     if raw.get("tp") in ("taker", "maker", "none"):
         v["tp"] = raw["tp"]
-    for k, lo, hi in (("maker_wait", 2, 120), ("improve", 0.0, 0.05), ("max_gap", 0.0, 0.5), ("exit_maker_wait", 0, 30)):
+    for k, lo, hi in (("maker_wait", 2, 120), ("improve", 0.0, 0.05), ("max_gap", 0.0, 0.5), ("exit_maker_wait", 0, 30),
+                      ("early_stop", 0.0, 0.5)):
         if isinstance(raw.get(k), (int, float)):
             v[k] = max(lo, min(hi, raw[k]))
     if isinstance(raw.get("strict"), bool):
