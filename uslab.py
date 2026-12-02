@@ -275,7 +275,8 @@ class USPaper:
             self.stats["no_us_price"] += 1
             return
         ask, bid = qu[side.lower() + "_ask"], qu[side.lower() + "_bid"]
-        if self.v["max_gap"] and qm and abs(ask - S.fill_px(qm, side, "buy")) > self.v["max_gap"] + 1e-9:
+        # skip only when US costs more than main (a cheaper US price is a better buy, not a reason to skip)
+        if self.v["max_gap"] and qm and ask - S.fill_px(qm, side, "buy") > self.v["max_gap"] + 1e-9:
             self.stats["skipped_gap"] += 1
             return
         if not (cfg["min_entry_price"] <= ask <= cfg["max_entry_price"]):
