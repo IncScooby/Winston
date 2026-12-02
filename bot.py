@@ -41,7 +41,7 @@ from collections import Counter, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import requests
@@ -3292,6 +3292,117 @@ async def us_check_task() -> None:
               f"{after.get('bid')}/{after.get('ask')} | REST full book bid {rest[0]} ask {rest[1]}", flush=True)
 
 
+US_RES_FILE = DATA_DIR / "us_results.jsonl"  # one line per round: the exchange's own result, for the US lab
+
+
+def _res_walk(o: Any, out: List[Tuple[str, Any]], path: str = "") -> None:
+    if isinstance(o, dict):
+        for k, v in o.items():
+            _res_walk(v, out, f"{path}.{k}" if path else str(k))
+    elif isinstance(o, list):
+        for i, v in enumerate(o[:20]):
+            _res_walk(v, out, f"{path}[{i}]")
+    else:
+        out.append((path.lower(), o))
+
+
+def us_long_won(raw: Dict[str, Any]) -> Optional[bool]:
+    """Did LONG win? Read from whatever the exchange returned: an outcome word (Yes/No, Up/Down, Long/Short) under a
+    key about the outcome / result / winner / resolution, or a settlement price of 1 (LONG paid) or 0."""
+    leaves: List[Tuple[str, Any]] = []
+    _res_walk(raw, leaves)
+    for k, v in leaves:  # still open or trading: no result yet, whatever else it says
+        if ("state" in k or "status" in k) and any(w in str(v).lower() for w in ("open", "active", "trading")):
+            return None
+    # a list of outcome labels ("outcomes": ["Yes", "No"]) or a position's metadata label is not a result
+    leaves = [(k, v) for k, v in leaves if "[" not in k and "metadata" not in k]
+    for k, v in leaves:
+        if not any(w in k for w in ("outcome", "result", "winner", "winning", "resolution", "resolved")):
+            continue
+        t = str(v).strip().lower()
+        if t in ("yes", "up", "long", "outcome_side_yes", "true"):
+            return True
+        if t in ("no", "down", "short", "outcome_side_no", "false"):
+            return False
+    for k, v in leaves:
+        if "settle" in k and ("price" in k or k.endswith(".value")):
+            try:
+                x = float(v)
+            except (TypeError, ValueError):
+                continue
+            if x >= 0.99:
+                return True
+            if x <= 0.01:
+                return False
+    return None
+
+
+def us_round_result(ws: int) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """The exchange's own result for a finished round: (Up won?, what it returned)."""
+    slug, raw = "cpc-" + us_event_slug(ws), {}
+    try:
+        raw["settlement"] = to_plain(market_client().markets.settlement(slug))
+    except Exception as e:  # noqa: BLE001
+        raw["settlement_error"] = describe_exc(e)[:200]
+    try:
+        md = to_plain(market_client().markets.retrieve_by_slug(slug))
+        raw["market"] = md.get("market", md) if isinstance(md, dict) else md
+        if isinstance(raw["market"], dict):  # keep it small: the long rules text isn't needed
+            raw["market"].pop("description", None)
+    except Exception as e:  # noqa: BLE001
+        raw["market_error"] = describe_exc(e)[:200]
+    lw = us_long_won(raw)
+    if lw is None or st["us_long_is"] not in ("UP", "DOWN"):
+        return None, raw
+    return (lw if st["us_long_is"] == "UP" else not lw), raw
+
+
+async def us_result_task() -> None:
+    """Every 30 s: the official result of each recent round on Polymarket US (USRES lines, saved to us_results.jsonl),
+    so the US lab can score hold-to-the-end trades on the exchange's own outcome instead of a Coinbase estimate."""
+    done: Dict[int, bool] = {}
+    try:
+        for line in US_RES_FILE.read_text().splitlines()[-500:]:
+            r = json.loads(line)
+            done[int(r["ws"])] = bool(r["up_won"])
+    except Exception:  # noqa: BLE001
+        pass
+    shown_raw, agree = False, Counter()
+    await asyncio.sleep(120)
+    while True:
+        await asyncio.sleep(30)
+        if not (POLY_SDK and os.environ.get("POLYMARKET_KEY_ID")):
+            continue
+        now = time.time()
+        for ws in sorted(st["us_T"]):
+            if ws in done or not (ws + WINDOW + 30 <= now <= ws + WINDOW + 1800):
+                continue
+            try:
+                up, raw = await asyncio.to_thread(us_round_result, ws)
+            except Exception as e:  # noqa: BLE001
+                print(f"USRES round {ws}: lookup failed ({describe_exc(e)[:160]})", flush=True)
+                continue
+            if not shown_raw:  # the response format, once per run
+                shown_raw = True
+                print("USRES raw " + json.dumps(raw, default=str)[:1500], flush=True)
+            if up is None:
+                continue  # not settled yet (or a format this doesn't read yet): try again in 30 s
+            done[ws] = up
+            est = usp_outcome(ws)
+            if est is not None:
+                agree["same" if est == up else "different"] += 1
+            try:
+                with US_RES_FILE.open("a") as f:
+                    f.write(json.dumps({"ws": ws, "up_won": up, "est": est}) + "\n")
+            except Exception:  # noqa: BLE001
+                pass
+            print(f"USRES round {ws}: {'Up' if up else 'Down'} won on Polymarket US"
+                  + (f" | Winston's estimate said {'Up' if est else 'Down'}" if est is not None else "")
+                  + f" | estimate right {agree['same']} of {agree['same'] + agree['different']} so far", flush=True)
+        for k in [k for k in done if k < now - 86400 * 3]:
+            done.pop(k, None)
+
+
 async def us_audit_task() -> None:
     await asyncio.sleep(40)
     async with as_user(OWNER):
@@ -3576,7 +3687,8 @@ async def lifespan(_app: FastAPI):
               f"*** Set ADMIN_TOKEN in your environment to keep it (required for live trading).\n", flush=True)
     tasks = [asyncio.create_task(f()) for f in
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
-              lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task, us_lab_task, us_check_task)]
+              lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task, us_lab_task, us_check_task,
+              us_result_task)]
     try:
         yield
     finally:

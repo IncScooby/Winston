@@ -433,6 +433,15 @@ def load_us_windows(paths: List[Path], min_us: int = 150) -> List[Dict[str, Any]
                     rec["usb"], rec["usa"] = r["usb"], r["usa"]
                 if r.get("usT"):
                     usT[ws] = r["usT"]
+    official: Dict[int, bool] = {}  # the exchange's own results (us_results.jsonl, written by Winston since Dec 2)
+    for path in paths:
+        try:
+            for line in (path.parent / "us_results.jsonl").read_text().splitlines():
+                o = json.loads(line)
+                official[int(o["ws"])] = bool(o["up_won"])
+        except Exception:  # noqa: BLE001
+            pass
+        break
     wins = []
     for ws in sorted(by):
         rows = by[ws]
@@ -457,8 +466,10 @@ def load_us_windows(paths: List[Path], min_us: int = 150) -> List[Dict[str, Any]
             fresh = us if i - us_t <= 3 else None
             sec.append({**main, "raw": raw, "usb": fresh[0] if fresh else None, "usa": fresh[1] if fresh else None})
         last = [s["raw"] for s in sec[WINDOW - 60:] if s and s.get("raw")]
-        wins.append({"ws": ws, "target": T, "usT": usT[ws], "sec": sec,
-                     "up_won": (sum(last) / len(last) >= usT[ws]) if len(last) >= 30 else None})
+        est = (sum(last) / len(last) >= usT[ws]) if len(last) >= 30 else None
+        off = official.get(ws)
+        wins.append({"ws": ws, "target": T, "usT": usT[ws], "sec": sec, "est_up_won": est,
+                     "up_won": off if off is not None else est, "official": off is not None})
     return wins
 
 
@@ -583,6 +594,12 @@ def run(d: Path, cfg: Dict[str, Any], say=print) -> Dict[str, Any]:
     rep["from"], rep["to"] = wins[0]["ws"], wins[-1]["ws"] + WINDOW
     rep["hours"] = round(len(wins) * WINDOW / 3600, 1)
     follow = load_follow(d, wins)
+    offs = [W for W in wins if W.get("official")]
+    if offs:
+        same = sum(1 for W in offs if W["est_up_won"] == W["up_won"])
+        rep["official"] = {"n": len(offs), "estimate_right": same}
+        say(f"USLAB official Polymarket US results for {len(offs)} of {len(wins)} rounds (used instead of the estimate); "
+            f"Winston's estimate matched {same} of them")
     real_n, real_pnl = sum(f["n"] for f in follow.values()), round(sum(f["pnl"] for f in follow.values()), 2)
     rep["real"] = {"n": real_n, "pnl": real_pnl}
     say(f"USLAB {len(wins)} rounds with Polymarket US prices ({rep['hours']} h); main Winston traded {real_n} times "
