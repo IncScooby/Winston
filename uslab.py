@@ -746,6 +746,11 @@ def run(d: Path, cfg: Dict[str, Any], say=print) -> Dict[str, Any]:
                    "the one that made the most while making money in both the older and the newer half of the data.")
     if rep["hours"] < 48:
         rep["note"] += f" Only {rep['hours']} hours recorded so far: treat this as early."
+    try:  # the speed test (10-per-second data)
+        import usfast
+        rep["fast"] = usfast.run(d, say)
+    except Exception as e:  # noqa: BLE001
+        say(f"USFAST failed: {type(e).__name__}: {str(e)[:200]}")
     rep["runtime_sec"] = round(time.time() - t0, 1)
     say(f"USLAB best: {rep['best']['label'] if rep['best'] else 'none made money in both halves'} "
         f"({rep['runtime_sec']}s)")

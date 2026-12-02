@@ -3403,6 +3403,50 @@ async def us_result_task() -> None:
             done.pop(k, None)
 
 
+HIRES_FILE = DATA_DIR / "hires.jsonl"  # the speed test's data: 10 samples a second (see usfast.py)
+HIRES_MAX = int(os.environ.get("HIRES_MAX_MB", "40")) * 1024 * 1024  # rotated to hires.jsonl.1 past this size
+
+
+async def hires_task() -> None:
+    """Speed test: every 100 ms, when anything changed, Coinbase's BTC price, Polymarket US's best bid/ask for this
+    round and the main feed's Up bid/ask. The US lab (usfast.py) measures from it who moves first when BTC jumps,
+    by how much, and whether a fast order could beat the fee."""
+    last, buf, flushed = None, [], time.time()
+    while True:
+        await asyncio.sleep(0.1)
+        ws = st["window_start"]
+        if not ws or not (POLY_SDK and os.environ.get("POLYMARKET_KEY_ID")) or not st["btc"]:
+            continue
+        b = st["us_book"].get("cpc-" + us_event_slug(ws)) or {}
+        q = st["last_quote"] or {}
+        row = (round(st["btc"], 2), b.get("bid"), b.get("ask"), q.get("up_bid"), q.get("up_ask"))
+        if row != last:
+            last = row
+            buf.append(json.dumps({"t": round(time.time(), 2), "ws": ws, "b": row[0], "ub": row[1], "ua": row[2],
+                                   "mb": row[3], "ma": row[4]}, separators=(",", ":")))
+        if buf and time.time() - flushed >= 5:
+            lines, buf, flushed = buf, [], time.time()
+            try:
+                if HIRES_FILE.exists() and HIRES_FILE.stat().st_size > HIRES_MAX:
+                    HIRES_FILE.replace(HIRES_FILE.with_name("hires.jsonl.1"))
+                with HIRES_FILE.open("a") as f:
+                    f.write("\n".join(lines) + "\n")
+            except Exception as e:  # noqa: BLE001
+                print(f"HIRES write failed: {describe_exc(e)[:160]}", flush=True)
+
+
+async def fast_task() -> None:
+    """The speed test once an hour (first after 40 minutes of 10-per-second data); its USFAST lines go to the log."""
+    await asyncio.sleep(float(os.environ.get("FAST_START_DELAY_SEC", "2400")))
+    while True:
+        if POLY_SDK and os.environ.get("POLYMARKET_KEY_ID") and HIRES_FILE.exists():
+            try:
+                await run_lab_process("--fast")
+            except Exception as e:  # noqa: BLE001
+                print(f"USFAST run failed: {describe_exc(e)[:200]}", flush=True)
+        await asyncio.sleep(3600)
+
+
 async def us_audit_task() -> None:
     await asyncio.sleep(40)
     async with as_user(OWNER):
@@ -3691,7 +3735,7 @@ async def lifespan(_app: FastAPI):
     tasks = [asyncio.create_task(f()) for f in
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
               lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task, us_lab_task, us_check_task,
-              us_result_task)]
+              us_result_task, hires_task, fast_task)]
     try:
         yield
     finally:

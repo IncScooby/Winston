@@ -593,6 +593,10 @@ if __name__ == "__main__":
     if "--us" in sys.argv:
         import uslab
         uslab.main(Path(sys.argv[1]))
+    elif "--fast" in sys.argv:  # just the speed test (light: runs hourly)
+        import usfast
+        _d = Path(sys.argv[1])
+        (_d / "us_fast_report.json").write_text(json.dumps(usfast.run(_d), default=str))
     elif "--fix" in sys.argv:
         fix_main(Path(sys.argv[1]), sys.argv[sys.argv.index("--fix") + 1])
     elif "--community" in sys.argv:
