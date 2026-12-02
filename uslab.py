@@ -208,6 +208,7 @@ class USPaper:
             return
         if self.pos or self.pend:
             self.stats["busy"] += 1  # still holding the last one on US (exit_on "us" can sell later than main)
+            self.events.append(f"skipped Winston's {side} buy: still holding the last trade on US")
             return
         self.stats["signals"] += 1
         self.last_qm = qm
@@ -273,14 +274,20 @@ class USPaper:
         cfg = self.cfg
         if qu is None:
             self.stats["no_us_price"] += 1
+            self.events.append(f"skipped Winston's {side} buy: no Polymarket US price right now")
             return
         ask, bid = qu[side.lower() + "_ask"], qu[side.lower() + "_bid"]
         # skip only when US costs more than main (a cheaper US price is a better buy, not a reason to skip)
-        if self.v["max_gap"] and qm and ask - S.fill_px(qm, side, "buy") > self.v["max_gap"] + 1e-9:
+        m_ask = S.fill_px(qm, side, "buy") if qm else None
+        if self.v["max_gap"] and m_ask is not None and ask - m_ask > self.v["max_gap"] + 1e-9:
             self.stats["skipped_gap"] += 1
+            self.events.append(f"skipped Winston's {side} buy: US asks {ask:.2f}, {round((ask - m_ask) * 100)} pts "
+                               f"above main's {m_ask:.2f}")
             return
         if not (cfg["min_entry_price"] <= ask <= cfg["max_entry_price"]):
             self.stats["skipped_us_price"] += 1
+            self.events.append(f"skipped Winston's {side} buy: US asks {ask:.2f}, outside "
+                               f"{cfg['min_entry_price']:.2f}-{cfg['max_entry_price']:.2f}")
             return
         if self.v["entry"] == "maker":
             px = round(min(bid + self.v["improve"], ask - 0.01), 2)
