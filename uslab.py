@@ -486,14 +486,20 @@ def load_follow(d: Path, wins: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]
     return out
 
 
+# Winston's buys and sells are filled at the first US price recorded AFTER them (the next second). The recorded
+# price for the same second is a snapshot from up to a second earlier, and in the fast moves where Winston trades
+# it was 1-2.5 pts too kind on each side (Dec 2: US paper account on the live stream vs the same seconds' snapshot).
+FOLLOW_LAG = 1
+
+
 def replay(wins: List[Dict[str, Any]], cfg: Dict[str, Any], v: Dict[str, Any],
-           follow: Optional[Dict[int, Dict[str, Any]]] = None) -> USPaper:
+           follow: Optional[Dict[int, Dict[str, Any]]] = None, lag: int = FOLLOW_LAG) -> USPaper:
     eng = USPaper(cfg, v)
     for W in wins:
         eng.new_round(W["ws"], W["target"], W["usT"])
         f = (follow or {}).get(W["ws"]) or {"buy": {}, "sell": {}}
         for t in range(WINDOW):
-            eng.step(t, W["sec"][t], f["buy"].get(t), f["sell"].get(t))
+            eng.step(t, W["sec"][t], f["buy"].get(t - lag), f["sell"].get(t - lag))
         eng.end_round(W["up_won"])
     return eng
 
@@ -599,6 +605,12 @@ def run(d: Path, cfg: Dict[str, Any], say=print) -> Dict[str, Any]:
     if best is not None:  # how much of the best result rests on the pessimistic fill rule
         opt = summarize(replay(wins, cfg, {**best["v"], "strict": False}, follow), wins)
         rep["best_if_fills_easier"] = {"pnl": opt["pnl"], "n": opt["n"]}
+    # the old, too-kind timing (the snapshot from the same second), for comparison
+    for x in rep["tests"]:
+        if x["label"].startswith("Like shadow") or (rep["best"] and x["label"] == rep["best"]["label"]):
+            x["same_second"] = summarize(replay(wins, cfg, x["v"], follow, lag=0), wins)["pnl"]
+            say(f"USLAB {x['label'][:60]}: ${x['pnl']:+.2f} filled a second later (used above) vs "
+                f"${x['same_second']:+.2f} at the same second's snapshot")
     # the same trades at the API fee rate, and with the temporary 70% API rebate
     rep["fee_rates"] = {"now": US_FEE, "api": API_FEE, "api_rebate": round(API_FEE * (1 - API_REBATE), 4)}
     for x in rep["tests"]:
@@ -609,9 +621,9 @@ def run(d: Path, cfg: Dict[str, Any], say=print) -> Dict[str, Any]:
         x["at_api"], x["at_api_rebate"] = a["pnl"], b["pnl"]
     say("USLAB at the API fee rate (0.0695) / with the 70% API rebate: " + " | ".join(
         f"{x['label'][:38]} ${x['at_api']:+.0f} / ${x['at_api_rebate']:+.0f}" for x in rep["tests"] if "at_api" in x))
-    rep["note"] = ("Each test buys when main Winston really bought (to the second) and trades it on Polymarket US's "
-                   "recorded order book with its real fees; the first line replays the same trades on the main market "
-                   "as a check. Resting orders count as filled only when the price moves a cent past them. The best is "
+    rep["note"] = ("Each test buys and sells when main Winston really did, filled at Polymarket US's first recorded "
+                   "price after that moment (a second later), with its real fees; the first line replays the same "
+                   "trades on the main market as a check. Resting orders count as filled only when the price moves a cent past them. The best is "
                    "the one that made the most while making money in both the older and the newer half of the data.")
     if rep["hours"] < 48:
         rep["note"] += f" Only {rep['hours']} hours recorded so far: treat this as early."
