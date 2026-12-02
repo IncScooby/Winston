@@ -372,8 +372,20 @@ class USPaper:
             self.events.append(f"resting buy {pd['side']} at {pd['px']:.2f} not filled in {self.v['maker_wait']}s, cancelled")
 
     def _open(self, side: str, px: float, t: int, now: float, p, edge, taker: bool) -> None:
+        top = px
+        dp = getattr(self, "depth", None)  # live account: fill through the real book (the lab has only the top)
+        if taker and dp:
+            r = dp(side, "buy", self.stake / px)
+            if r:
+                px = r[0]
+            for s_ in (10, 25, 50, 100):  # what other stake sizes would have paid above the best price, in pts
+                r2 = dp(side, "buy", s_ / top)
+                if r2:
+                    self.stats[f"slip_in_{s_}"] += (r2[0] - r2[1]) * 100
+            self.stats["depth_n"] += 1
         c = self.stake / px
         self.pos = {"side": side, "entry": round(px, 4), "shares": c, "stake": self.stake, "opened_at": now, "peak": px,
+                    "top_in": round(top, 4),
                     "inval_since": None, "t_in": t, "p": p, "edge": edge, "ws": self.ws,
                     "fee_in": round(self._fee(c, px), 4) if taker else 0.0, "maker_in": not taker}
         m = getattr(self, "last_qm", None)
@@ -436,6 +448,13 @@ class USPaper:
 
     def _close(self, px: float, reason: str, t: int, taker: bool) -> Dict[str, Any]:
         pos = self.pos
+        dp = getattr(self, "depth", None)
+        if taker and dp:  # selling the whole position walks down the bids
+            r = dp(pos["side"], "sell", pos["shares"])
+            if r:
+                self.stats["slip_out"] += (r[1] - r[0]) * 100
+                self.stats["slip_out_n"] += 1
+                px = r[0]
         fee_out = self._fee(pos["shares"], px) if taker else 0.0
         pnl = pos["shares"] * (px - pos["entry"]) - pos["fee_in"] - fee_out
         tr = {"side": pos["side"], "entry": pos["entry"], "exit": round(px, 4), "pnl": round(pnl, 4),
@@ -708,6 +727,22 @@ def run(d: Path, cfg: Dict[str, Any], say=print) -> Dict[str, Any]:
     for label, v in VARIANTS:
         eng = replay(wins, cfg, v, follow)
         s = summarize(eng, wins)
+        # the fee rate at which this way of trading breaks even: profit before fees / fees per unit of fee rate
+        gross = s["pnl"] + s["fees"]
+        s["breakeven_fee"] = round(gross / (s["fees"] / US_FEE), 4) if s["fees"] > 0 and gross > 0 else (
+            None if s["fees"] <= 0 else 0.0)
+        if label.startswith(("Like shadow", "Skip when US costs 5+")):
+            # by time of day (Pacific, 4-hour blocks): profit before fees shows where the edge is, after fees what's left
+            blocks: Dict[str, List[float]] = {}
+            for tr in eng.trades:
+                h = int(((tr["opened_at"] - 8 * 3600) // 3600) % 24) // 4 * 4
+                b = blocks.setdefault(f"{h % 12 or 12}{'a' if h < 12 else 'p'}", [0, 0.0, 0.0])
+                b[0] += 1
+                b[1] += tr["pnl"]
+                b[2] += tr["pnl"] + tr["fee"]
+            s["by_time"] = {k: {"n": b[0], "pnl": round(b[1], 2), "before_fees": round(b[2], 2)} for k, b in blocks.items()}
+            say(f"USLAB {label[:40]} by time of day (Pacific, 4 h from): " + " | ".join(
+                f"{k} n{b['n']} ${b['pnl']:+.0f} (before fees ${b['before_fees']:+.0f})" for k, b in s["by_time"].items()))
         rep["tests"].append({"label": label, "v": v, **s, "check": label == CHECK})
         say(f"USLAB {label}: {s['n']} trades ${s['pnl']:+.2f} (fees ${s['fees']:.2f}, win {s['win_rate']}%, "
             f"halves ${s['older']['pnl']:+.0f}/${s['newer']['pnl']:+.0f}, avg buy {s['avg_entry']})"
@@ -715,7 +750,10 @@ def run(d: Path, cfg: Dict[str, Any], say=print) -> Dict[str, Any]:
                if s['maker_buys']['posted'] else "")
             + (f" | resting sells filled {s['maker_sells']}" if s["maker_sells"] else "")
             + (f" | no US price {s['no_us_price']}, skipped {s['skipped']}" if s["no_us_price"] or s["skipped"] else "")
-            + " | " + ", ".join(f"{k} n{e['n']} ${e['pnl']:+.0f}" for k, e in s["exits"].items()))
+            + " | " + ", ".join(f"{k} n{e['n']} ${e['pnl']:+.0f}" for k, e in s["exits"].items())
+            + ("" if label == CHECK or s.get("breakeven_fee") is None else
+               " | loses even with no fees" if s["breakeven_fee"] == 0 else
+               f" | breaks even at fee rate {s['breakeven_fee']}"))
     # the best: most money, positive in both halves, enough trades to mean something (the check isn't tradable)
     ok = [x for x in rep["tests"] if not x["check"] and x["n"] >= 20 and x["older"]["pnl"] > 0 and x["newer"]["pnl"] > 0]
     best = max(ok, key=lambda x: x["pnl"]) if ok else None

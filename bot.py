@@ -1398,6 +1398,50 @@ def _book_top(d: Any):
     return (max(bids) if bids else None), (min(asks) if asks else None)
 
 
+def _book_levels(levels: Any, best_high: bool, n: int = 15) -> List[Tuple[float, float]]:
+    """The best n price levels of one side of a book as (price, contracts), best first."""
+    out = []
+    for lv in levels or []:
+        lv = to_plain(lv)
+        if not isinstance(lv, dict):
+            continue
+        p, q = _num(lv.get("px", lv.get("price"))), _num(lv.get("qty", lv.get("quantity")))
+        if p is not None and q is not None and q > 0:
+            out.append((p, q))
+    out.sort(key=lambda x: -x[0] if best_high else x[0])
+    return out[:n]
+
+
+def us_depth_px(side: str, kind: str, contracts: float, ws: Optional[int] = None) -> Optional[Tuple[float, float]]:
+    """Average price for buying / selling this many contracts of a side right now on Polymarket US, walking the
+    stream's book level by level: (average price, best price). Buying Up takes Up asks; buying Down takes Up bids
+    (at 1 - price); selling is the mirror. A book too thin for the size fills the rest a cent past its last level."""
+    b = st["us_book"].get("cpc-" + us_event_slug(ws or st["window_start"])) or {}
+    if st["us_long_is"] != "UP" or contracts <= 0 or time.time() - st["us_ws_alive"] > 15:
+        return None
+    take_asks = (side == "UP") == (kind == "buy")
+    lv = b.get("asks" if take_asks else "bids") or []
+    if not lv:
+        return None
+    flip = side != "UP"
+    left, cost, last = contracts, 0.0, lv[0][0]
+    for p, q in lv:
+        k = min(left, q)
+        cost += k * p
+        left -= k
+        last = p
+        if left <= 1e-9:
+            break
+    if left > 1e-9:
+        last = last + 0.01 if take_asks else last - 0.01
+        cost += left * last
+    avg = cost / contracts
+    best = lv[0][0]
+    if flip:
+        avg, best = 1 - avg, 1 - best
+    return round(avg, 4), round(best, 4)
+
+
 def us_ws_top(slug: str):
     """Best bid / ask from the live WebSocket book, if the stream is up and has this market."""
     b = st["us_book"].get(slug)
@@ -3131,7 +3175,10 @@ async def us_ws_task() -> None:
                 c["levels"] += nb + na
                 c["small_msgs"] += (nb + na) <= 3  # a full book has many levels; 1-3 suggests a partial update
                 st.setdefault("us_ws_last", {})[slug] = (nb, na)
-                st["us_book"][slug] = {"bid": bid, "ask": ask, "ts": time.time()}
+                st["us_book"][slug] = {
+                    "bid": bid, "ask": ask, "ts": time.time(),
+                    "bids": _book_levels(md.get("bids"), True) if has_b else prev.get("bids", []),
+                    "asks": _book_levels(md.get("offers", md.get("asks")), False) if has_a else prev.get("asks", [])}
                 if slug not in shown:
                     shown.add(slug)
                     m = re.search(r"(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})z$", slug)
@@ -3546,6 +3593,7 @@ def usp_load() -> None:
     USP["started"] = d.get("started")
     eng = uslab.USPaper({**cfg}, USP["v"], USP["stake"])
     eng.fair_lag = 0  # live: the stream's price is the fill price (the lab fills a second later instead)
+    eng.depth = lambda side, kind, c: us_depth_px(side, kind, c, USP["ws"])  # fills walk the real US book
     if int(d.get("ver") or 1) < 3:
         USP["started"] = int(time.time())
         add_log("[US PAPER] Updated: it now buys and sells the moment main Winston does. Starting a fresh count.")
@@ -3585,6 +3633,7 @@ def usp_tick(q: Dict[str, Any], elapsed: float, ws: int) -> None:
     if USP["eng"] is None:
         USP["eng"] = uslab.USPaper({**cfg}, USP["v"], USP["stake"])
         USP["eng"].fair_lag = 0
+        USP["eng"].depth = lambda side, kind, c: us_depth_px(side, kind, c, USP["ws"])
         USP["started"] = USP["started"] or int(time.time())
     eng = USP["eng"]
     if USP["ws"] != ws:
@@ -3676,6 +3725,9 @@ def usp_view() -> Dict[str, Any]:
         pos["value"] = round(pos["shares"] * b, 2)
         pos["unrealized"] = round(pos["shares"] * (b - pos["entry"]) - pos["fee_in"] - uslab.fee(pos["shares"], b), 2)
     stats = dict(eng.stats) if eng else {}
+    dn = stats.get("depth_n") or 0
+    depth = {"n": dn, "buy": {s_: round(stats.get(f"slip_in_{s_}", 0) / dn, 2) for s_ in (10, 25, 50, 100)} if dn else {},
+             "sell": round(stats["slip_out"] / stats["slip_out_n"], 2) if stats.get("slip_out_n") else None}
     try:
         lab = json.loads(USLAB_FILE.read_text())
     except Exception:  # noqa: BLE001
@@ -3685,7 +3737,7 @@ def usp_view() -> Dict[str, Any]:
         "enabled": USP["enabled"], "v": USP["v"], "stake": USP["stake"] or cfg["stake_usd"], "started": USP["started"],
         "position": pos, "pending": eng.pend if eng else None,
         "today": usp_totals(tday), "all": usp_totals(trades), "recent": list(reversed(trades[-40:])),
-        "stats": stats, "base": {k: cfg[k] for k in USP_OVR if k in cfg},
+        "stats": stats, "depth": depth, "base": {k: cfg[k] for k in USP_OVR if k in cfg},
         "now": {"us_up_bid": u["ub"] if u else None, "us_up_ask": u["ua"] if u else None,
                 "main_up_bid": q.get("up_bid"), "main_up_ask": q.get("up_ask"),
                 "stream": "live" if time.time() - st["us_ws_alive"] < 15 else "down",

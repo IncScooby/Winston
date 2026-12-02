@@ -426,6 +426,7 @@ body.explain .tipOn{outline:2px solid var(--sk);outline-offset:2px}
 <div class="ushd"><h3>US paper account</h3><button class="tgl" role="switch" id="usOn" aria-checked="false" data-tip="Turns the US paper account on or off. It trades pretend money with Polymarket US's real prices and fees, separately from your main paper account."><i></i><span>Off</span></button></div>
 <p class="hint" id="usSince"></p>
 <div class="tiles" id="usTiles"></div>
+<p class="hint" id="usDepth" hidden data-tip="Polymarket US's order book is thin, so a bigger order uses up the best price and fills partly at worse ones. These are the average extra points paid per buy for each order size, measured on the real book at each of this account's buys."></p>
 <div id="usPos"></div>
 <details class="usset" id="usSet"><summary data-tip="How the US paper account buys and sells. Blank boxes follow your main settings.">How it trades <span class="hint" id="usSetSum"></span></summary>
 <div class="usf">
@@ -1052,6 +1053,8 @@ function usRender(d){US=d;const n=d.now||{},A=d.all||{},T=d.today||{},X=d.stats|
   +tile("Fees paid",plain(A.fees||0),"","Polymarket US fees for taking the ask or bid. Resting orders and holding to the end pay none.")
   +tile("Resting sells filled",String(X.maker_tp_filled||0),"","Trades that hit their take-profit price, where the resting sell filled with no fee.")
   +(X.maker_entry_posted?tile("Resting buys filled",(X.maker_entry_filled||0)+" of "+X.maker_entry_posted,"","Resting buys that found a seller before they were cancelled."):"");
+ const D=d.depth||{},dEl=$("usDepth");dEl.hidden=!(D.n>0);
+ if(D.n>0)dEl.textContent="Order size on the thin US book (over "+D.n+" buys): buying cost "+Object.entries(D.buy).map(([k,v])=>"$"+k+" +"+v.toFixed(1)+" pts").join(", ")+" over the best price"+(D.sell!=null?"; selling a whole position gave up "+D.sell.toFixed(1)+" pts":"")+".";
  const P=d.position,Q=d.pending;
  $("usPos").innerHTML=P?`<div class="uspos">Open: <span class="side ${P.side}">${P.side}</span> bought at <b>${cents(P.entry)}</b> ${P.maker_in?"with a resting buy (no fee)":"by taking the ask ("+plain(P.fee_in)+" fee)"}.`
    +(P.now_bid!=null?` It sells for ${cents(P.now_bid)} now: <b class="${cls(P.unrealized)}">${usd(P.unrealized)}</b> if sold, after fees.`:"")
@@ -1069,10 +1072,11 @@ function usLab(d){const L=d.lab,o=$("usLab");
  const B=L.best,bt=B&&L.tests.find(x=>x.label===B.label);
  if(bt)h+=`<div class="best"><b>Best so far: ${esc(B.label)}</b><p class="hint" style="margin:4px 0 8px">${usd(bt.pnl)} over ${bt.n} trades: ${usd(bt.older.pnl)} in the older half, ${usd(bt.newer.pnl)} in the newer half.`
   +(L.best_if_fills_easier?` If resting orders filled as soon as the price touched them: ${usd(L.best_if_fills_easier.pnl)}.`:"")
-  +(bt.at_api!=null?` At Polymarket US's API fee rate: ${usd(bt.at_api)}. With its 70% API fee rebate (through Dec 31): ${usd(bt.at_api_rebate)}.`:"")+`</p><button class="btn pri" id="usUseBest">Test it on the US paper account</button></div>`;
+  +(bt.at_api!=null?` At Polymarket US's API fee rate: ${usd(bt.at_api)}. With its 70% API fee rebate (through Dec 31): ${usd(bt.at_api_rebate)}.`:"")
+  +(bt.breakeven_fee!=null?` It breaks even at a fee rate of ${bt.breakeven_fee} (now ${(L.fee_rates||{}).now??0.11}).`:"")+`</p><button class="btn pri" id="usUseBest">Test it on the US paper account</button></div>`;
  else h+='<p class="hint"><b>No way of trading made money in both the older and the newer half yet.</b> The US paper account keeps its current settings.</p>';
  const fl=v=>{const b=v.maker_buys||{},p=[];if(b.posted)p.push(`resting buys filled ${b.filled} of ${b.posted}`);if(v.maker_sells)p.push(`resting sells filled ${v.maker_sells}`);return p.length?" "+p.join(", ").replace(/^./,c=>c.toUpperCase())+".":""};
- h+=`<h4>Each way of trading, replayed with Polymarket US's prices and fees (the check first, then most profit first)</h4><div class="usl">`+[...L.tests].sort((a,b)=>(b.check?1:0)-(a.check?1:0)||b.pnl-a.pnl).map(v=>`<div class="${B&&v.label===B.label?"hi":v.check?"chk":""}"><span class="a">${esc(v.label)}</span><b class="r ${cls(v.pnl)}">${usd(v.pnl)}</b><small>${v.n} trades, ${v.win_rate}% won, ${plain(v.fees)} fees. Older half ${usd(v.older.pnl)}, newer half ${usd(v.newer.pnl)}.${fl(v)}${v.at_api!=null?` At the API fee rate ${usd(v.at_api)}, with the API rebate ${usd(v.at_api_rebate)}.`:""}</small></div>`).join("")+`</div>`;
+ h+=`<h4>Each way of trading, replayed with Polymarket US's prices and fees (the check first, then most profit first)</h4><div class="usl">`+[...L.tests].sort((a,b)=>(b.check?1:0)-(a.check?1:0)||b.pnl-a.pnl).map(v=>`<div class="${B&&v.label===B.label?"hi":v.check?"chk":""}"><span class="a">${esc(v.label)}</span><b class="r ${cls(v.pnl)}">${usd(v.pnl)}</b><small>${v.n} trades, ${v.win_rate}% won, ${plain(v.fees)} fees. Older half ${usd(v.older.pnl)}, newer half ${usd(v.newer.pnl)}.${fl(v)}${v.at_api!=null?` At the API fee rate ${usd(v.at_api)}, with the API rebate ${usd(v.at_api_rebate)}.`:""}${v.breakeven_fee&&!v.check?` Breaks even at fee rate ${v.breakeven_fee}.`:""}</small></div>`).join("")+`</div>`;
  o.innerHTML=h+`<p class="hint">${esc(L.note||"")}</p>`;usLabBind()}
 function usLabBind(){const r=$("usLabRun");
  if(r)r.onclick=async()=>{r.disabled=true;try{const x=await post("/us/lab/run");toast(x.status==="started"?"US lab started. Results in about a minute.":(x.note||"Already running."));USLABK="";usLoad()}catch(e){toast(e.message,true);r.disabled=false}};
