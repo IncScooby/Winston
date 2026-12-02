@@ -950,11 +950,21 @@ def ws_quote(slug: str, now: float, diag: bool = True) -> Optional[Dict[str, Any
     ub, ua, db, da = u.get("bid"), u.get("ask"), d.get("bid"), d.get("ask")
     problem = strat.book_problem(ub, ua, db, da, PAIR_TOL)
     if problem:
-        if max(ub or 0, db or 0) >= 0.97:  # round is all but decided; the REST midpoint covers it
+        if max(ub or 0, db or 0) >= 0.97:
+            # The round is all but decided and one side of the book is thin or empty. Quote the book as it is: falling
+            # back to the REST midpoint here let paper "buy" at a stale ~50c while the book stood at 99c and "sell"
+            # at 99c seconds later (Dec 2 overnight: 8 such trades, about $380 of paper profit no real order could
+            # have made). At 97c+ the entry checks (max entry price) keep Winston out, as they should.
             if diag:
                 st["ws_reason"] = "near_settled"
                 st["ws_rej"]["near_settled"] += 1
-            return None
+            x = ub if (ub or 0) >= (db or 0) else round(1 - db, 4)  # Up's price
+            up_b = ub if ub is not None else max(0.0, round(x - 0.01, 2))
+            up_a = ua if ua is not None else min(1.0, round(x + 0.01, 2))
+            return {"up": round(x, 4), "down": round(1 - x, 4), "up_bid": up_b, "up_ask": up_a,
+                    "down_bid": db if db is not None else max(0.0, round(1 - up_a, 2)),
+                    "down_ask": da if da is not None else min(1.0, round(1 - up_b, 2)),
+                    "source": "polymarket-ws", "age": round(now - min(u["ts"], d["ts"]), 1), "near_settled": True}
         return no("invalid_book", problem)  # bad data: never traded on, REST fallback is used instead
     if diag:
         st["ws_reason"] = "ok"

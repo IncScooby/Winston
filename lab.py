@@ -96,6 +96,10 @@ def trade_report(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
             "time of day (PT)": lambda t: _bucket(datetime.fromtimestamp(t["closed_at"], TZ).hour, [0, 6, 12, 18, 24],
                                                   lambda a, b: f"{a:02d}-{b:02d}h"),
             "signal": lambda t: t.get("signal_source", "?"),
+            "price source": lambda t: t.get("price_source", "?"),
+            # bought, then sold at 97c+ within 10 s: in a 5-minute market that is almost always a stale entry price
+            "jump to 97c+ in 10s": lambda t: "yes" if (t.get("exit") or 0) >= 0.97 and (t.get("held_sec") or 99) <= 10
+            else "no",
         }
         m: Dict[str, Any] = {"all": _agg(T), "last 50": _agg(T[-50:])}
         for name, fn in groups.items():
@@ -372,7 +376,7 @@ def main() -> None:
         a = p["all"]
         say(f"paper trades {a['n']}: win {a['win_rate']}%, P&L ${a['pnl']:+.2f}, ROI {a['roi_pct']:+.2f}%, "
             f"avg win ${a['avg_win']:+.2f}, avg loss ${a['avg_loss']:+.2f}")
-        for g in ("exit reason", "entry price", "entry second"):
+        for g in ("exit reason", "entry price", "entry second", "price source", "jump to 97c+ in 10s"):
             say(f"  by {g}: " + " | ".join(f"{k} n{v['n']} {v['win_rate']}% ${v['pnl']:+.0f}" for k, v in p[g].items()))
         say("  worst: " + " | ".join(f"${w['pnl']:+.1f} {w['reason']} in@{w['entry']} out@{w['exit']} s{w['sec']} held{w['held']}"
                                      for w in p["worst"][:5]))
