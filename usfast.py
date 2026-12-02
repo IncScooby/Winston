@@ -85,7 +85,8 @@ def official(d: Path) -> Dict[int, bool]:
     try:
         for line in (d / "us_results.jsonl").read_text().splitlines():
             o = json.loads(line)
-            out[int(o["ws"])] = bool(o["up_won"])
+            if o.get("v") == 2:  # only results read from the resolved market's 1/0 prices
+                out[int(o["ws"])] = bool(o["up_won"])
     except Exception:  # noqa: BLE001
         pass
     return out

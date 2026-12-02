@@ -496,7 +496,8 @@ def load_us_windows(paths: List[Path], min_us: int = 150) -> List[Dict[str, Any]
         try:
             for line in (path.parent / "us_results.jsonl").read_text().splitlines():
                 o = json.loads(line)
-                official[int(o["ws"])] = bool(o["up_won"])
+                if o.get("v") == 2:  # only results read from the resolved market's 1/0 prices
+                    official[int(o["ws"])] = bool(o["up_won"])
         except Exception:  # noqa: BLE001
             pass
         break

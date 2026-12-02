@@ -3307,8 +3307,34 @@ def _res_walk(o: Any, out: List[Tuple[str, Any]], path: str = "") -> None:
 
 
 def us_long_won(raw: Dict[str, Any]) -> Optional[bool]:
-    """Did LONG win? Read from whatever the exchange returned: an outcome word (Yes/No, Up/Down, Long/Short) under a
-    key about the outcome / result / winner / resolution, or a settlement price of 1 (LONG paid) or 0."""
+    """Did LONG win? From the market record once it is resolved (seen Dec 2: status MARKET_STATUS_RESOLVED, and
+    marketSides lists the long side and the other with price "1" for the winner and "0" for the loser; outcomePrices
+    says the same as a JSON string). Only exactly 1 / 0 on a resolved market counts."""
+    m = raw.get("market") if isinstance(raw.get("market"), dict) else {}
+    if m:
+        if "RESOLVED" not in str(m.get("status", "")).upper():
+            return None
+        for sd in m.get("marketSides") or []:
+            if isinstance(sd, dict) and sd.get("long") is True:
+                try:
+                    px = float(sd.get("price"))
+                except (TypeError, ValueError):
+                    break
+                if px >= 0.999:
+                    return True
+                if px <= 0.001:
+                    return False
+                return None
+        try:  # outcomePrices: '["1","0"]' in the order of outcomes '["Yes","No"]' (Yes = the long side)
+            outs, prices = json.loads(m.get("outcomes") or "[]"), json.loads(m.get("outcomePrices") or "[]")
+            yes = [float(p) for o, p in zip(outs, prices) if str(o).lower() == "yes"]
+            if yes and yes[0] >= 0.999:
+                return True
+            if yes and yes[0] <= 0.001:
+                return False
+        except (TypeError, ValueError):
+            pass
+        return None
     leaves: List[Tuple[str, Any]] = []
     _res_walk(raw, leaves)
     for k, v in leaves:  # still open or trading: no result yet, whatever else it says
@@ -3364,7 +3390,8 @@ async def us_result_task() -> None:
     try:
         for line in US_RES_FILE.read_text().splitlines()[-500:]:
             r = json.loads(line)
-            done[int(r["ws"])] = bool(r["up_won"])
+            if r.get("v") == 2:  # earlier lines came from a looser reader (Dec 2, 2 rounds): not trusted
+                done[int(r["ws"])] = bool(r["up_won"])
     except Exception:  # noqa: BLE001
         pass
     shown_raw, agree = False, Counter()
@@ -3393,7 +3420,7 @@ async def us_result_task() -> None:
                 agree["same" if est == up else "different"] += 1
             try:
                 with US_RES_FILE.open("a") as f:
-                    f.write(json.dumps({"ws": ws, "up_won": up, "est": est}) + "\n")
+                    f.write(json.dumps({"ws": ws, "up_won": up, "est": est, "v": 2}) + "\n")
             except Exception:  # noqa: BLE001
                 pass
             print(f"USRES round {ws}: {'Up' if up else 'Down'} won on Polymarket US"
