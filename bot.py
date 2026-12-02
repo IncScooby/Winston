@@ -1437,13 +1437,22 @@ def us_now_fresh(ws: Optional[int] = None, max_age: float = 2.5) -> Optional[Dic
 
 
 def us_side_now(side: str, kind: str, ws: int) -> Optional[float]:
-    """This round's price on Polymarket US for one side, right now: what it costs ('buy') or pays ('sell')."""
-    u = us_now_fresh(ws)
-    if not u:
-        return None
+    """This round's price on Polymarket US for one side, right now: what it costs ('buy') or pays ('sell'). From the
+    live stream's book when it has this round: the once-a-second price can be a second stale, and in the fast moves
+    where Winston trades that made shadow mode 1-2.5 pts too kind on each side (Dec 2, USCHK)."""
+    top = us_ws_top("cpc-" + us_event_slug(ws)) if st["us_long_is"] == "UP" else None
+    if top is not None:
+        ub, ua = top
+    else:
+        u = us_now_fresh(ws)
+        if not u:
+            return None
+        ub, ua = u["ub"], u["ua"]
     if side == "UP":
-        return u["ua"] if kind == "buy" else u["ub"]
-    return round(1 - u["ub"], 4) if kind == "buy" else round(1 - u["ua"], 4)
+        return ua if kind == "buy" else ub
+    if kind == "buy":
+        return None if ub is None else round(1 - ub, 4)
+    return None if ua is None else round(1 - ua, 4)
 
 
 def us_side_px(slug: str, inst: str, kind: str) -> Optional[float]:
