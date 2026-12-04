@@ -3272,6 +3272,14 @@ async def fav_task() -> None:
                 won = us_long_won(raw if isinstance(raw, dict) else {})
                 if eng.settle(slug, won, time.time()) and won is not None:
                     print(f"FAV result {slug}: LONG {'won' if won else 'lost'}", flush=True)
+                start = min((o["start"] for o in eng.orders if o["slug"] == slug), default=now)
+                if won is None and now - start > 8 * 3600:  # no readable result long after the game: show why
+                    m = (raw or {}).get("market") if isinstance(raw, dict) else None
+                    m = m if isinstance(m, dict) else {}
+                    print(f"FAV result {slug}: none yet {(now - start) / 3600:.0f}h after the start | status "
+                          f"{m.get('status')} closed {m.get('closed')} sides "
+                          f"{[(x.get('long'), x.get('price')) for x in (m.get('marketSides') or []) if isinstance(x, dict)]} "
+                          f"outcomePrices {m.get('outcomePrices')}", flush=True)
             if eng.dirty and time.time() - FAV["saved"] > 15:
                 fav_save()
         except asyncio.CancelledError:
