@@ -3290,6 +3290,96 @@ def fav_view() -> Dict[str, Any]:
     return v
 
 
+def us_audit() -> List[str]:
+    """READ-ONLY look at the owner's Polymarket US account and the SDK itself: which order intents / time-in-force
+    values exist and how they're documented, plus recent orders, fills, activities and positions. Written to the
+    server log as USAUDIT lines so order handling can be checked against what the exchange really did.
+    Never places, changes or cancels anything."""
+    import inspect
+    out: List[str] = []
+    try:
+        import polymarket_us as pm  # type: ignore
+    except Exception as e:  # noqa: BLE001
+        return [f"sdk not importable: {e}"]
+    out.append(f"sdk version {getattr(pm, '__version__', '?')} file {getattr(pm, '__file__', '?')}")
+    # enums / constants that say what an intent or a time-in-force means
+    seen = set()
+    for modname in [m for m in sys.modules if m == "polymarket_us" or m.startswith("polymarket_us.")]:
+        mod = sys.modules.get(modname)
+        for name in dir(mod):
+            if not re.search(r"intent|timeinforce|tif|ordertype|side|outcome", name, re.I) or name in seen:
+                continue
+            seen.add(name)
+            obj = getattr(mod, name, None)
+            members = getattr(obj, "__members__", None)
+            if members:
+                out.append(f"enum {modname}.{name}: {list(members)[:20]}")
+            elif isinstance(obj, (str, int)):
+                out.append(f"const {modname}.{name} = {obj!r}")
+            elif getattr(obj, "__doc__", None) and inspect.isclass(obj):
+                out.append(f"class {modname}.{name}: {str(obj.__doc__)[:400]!r}")
+    client = get_client()
+    for ns in [n for n in dir(client) if not n.startswith("_")]:
+        obj = getattr(client, ns, None)
+        meths = [m for m in dir(obj) if not m.startswith("_") and callable(getattr(obj, m, None))]
+        if meths and not callable(obj):
+            out.append(f"client.{ns}: {meths[:30]}")
+    for tname in ("CreateOrderParams", "ClosePositionParams", "PreviewOrderParams", "GetUserPositionsParams"):
+        for modname in ("polymarket_us.types.orders", "polymarket_us.types.portfolio"):
+            t = getattr(sys.modules.get(modname), tname, None)
+            if t is not None:
+                out.append(f"type {tname}: {getattr(t, '__annotations__', {})}")
+    for path in ("orders.create", "orders.close_position", "orders.list", "portfolio.positions",
+                 "portfolio.activities", "orders.preview", "ws.markets", "ws.private", "markets.book", "markets.bbo"):
+        obj = client
+        try:
+            for part in path.split("."):
+                obj = getattr(obj, part)
+        except AttributeError:
+            continue
+        try:
+            sig = str(inspect.signature(obj))
+        except (TypeError, ValueError):
+            sig = "?"
+        out.append(f"doc {path}{sig}: {str(inspect.getdoc(obj) or '')[:1500]!r}")
+    # the market-data websocket: what object it returns and how to subscribe (no connection is opened here)
+    try:
+        wsobj = client.ws.markets
+        out.append(f"ws.markets type {type(wsobj).__name__}")
+        import inspect as _i
+        mod = _i.getmodule(wsobj)
+        out.append(f"ws.markets module {getattr(mod, '__name__', '?')}")
+        for modname in [m for m in sys.modules if m.startswith("polymarket_us") and "ws" in m.lower()]:
+            mm = sys.modules[modname]
+            for name in dir(mm):
+                obj = getattr(mm, name, None)
+                if _i.isclass(obj) and getattr(obj, "__module__", "") == modname:
+                    meths = {m: str(_i.signature(getattr(obj, m)))[:120] for m in dir(obj)
+                             if not m.startswith("_") and callable(getattr(obj, m, None))}
+                    out.append(f"ws class {modname}.{name}: doc={str(_i.getdoc(obj) or '')[:300]!r} methods={meths}")
+    except Exception as e:  # noqa: BLE001
+        out.append(f"ws inspect failed: {e}")
+    # read-only account history
+    for path, args in (("portfolio.positions", ()), ("portfolio.activities", ()), ("orders.list", ()),
+                       ("orders.open", ()), ("orders.history", ()), ("portfolio.fills", ()), ("account.activities", ())):
+        obj = client
+        try:
+            for part in path.split("."):
+                obj = getattr(obj, part)
+        except AttributeError:
+            continue
+        try:
+            res = to_plain(obj(*args))
+            if path == "portfolio.activities" and isinstance(res, dict):
+                for a in (res.get("activities") or [])[:25]:
+                    out.append("activity " + _activity_line(a))
+            else:
+                out.append(f"{path}: {_jline(res, 3500)}")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"{path}: error {describe_exc(e)[:300]}")
+    return out
+
+
 def _activity_line(a: Dict[str, Any]) -> str:
     """One account activity in one short line: for a trade, OUR side of it (intent, prices, fill, fee)."""
     def od(o: Dict[str, Any]) -> str:
