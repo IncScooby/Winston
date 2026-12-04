@@ -55,6 +55,7 @@ from pydantic import BaseModel, create_model
 import accounts as acc_mod
 import autopsy as A
 import uslab
+import favs
 import strategy as strat
 
 try:  # live SDK is optional until you flip the switch
@@ -3020,152 +3021,238 @@ def _jline(o: Any, n: int = 1800) -> str:
     return json.dumps(to_plain(o), default=str)[:n]
 
 
-def _slim(o: Any, depth: int = 0) -> Any:
-    """A market/event record without its long text and images, for log lines."""
-    o = to_plain(o)
-    if isinstance(o, dict):
-        return {k: _slim(v, depth + 1) for k, v in o.items()
-                if k not in ("description", "rules", "icon", "image", "imageUrl", "iconUrl", "eventMetadata")}
-    if isinstance(o, list):
-        return [_slim(v, depth + 1) for v in o[:6]]
-    return o
+# ============================================================ FAVORITES ==
+# A PAPER test, owner only, separate from everything else: before sports games start, leave a pretend buy order on
+# the heavy favorite (80-95c) at the best bid on Polymarket US and count it only when a real seller comes down to it.
+# Read-only: it lists markets, watches their books and reads their results. It never places, changes or cancels an order.
+FAV_FILE = DATA_DIR / "favorites.json"
+FAV_AHEAD_H = float(os.environ.get("FAV_AHEAD_HOURS", "36"))  # look at games starting within this many hours
+FAV_SCAN_SEC = float(os.environ.get("FAV_SCAN_SEC", "180"))
+FAV: Dict[str, Any] = {"eng": None, "enabled": True, "books": {}, "watch": set(), "scan_t": 0.0, "scan": {},
+                       "settle_t": {}, "ws_alive": 0.0, "saved": 0.0}
 
 
-async def fav_probe_task() -> None:
-    """Once after boot, read-only: what Polymarket US lists besides the BTC rounds (sports games and other events),
-    and what a market, its sides and its book look like, as FAVPROBE log lines. For the Favorites paper test."""
-    await asyncio.sleep(45)
+def fav_load() -> None:
+    eng = favs.Favs()
+    try:
+        d = json.loads(FAV_FILE.read_text())
+        eng.load(d.get("engine") or {})
+        FAV["enabled"] = bool(d.get("enabled", True))
+    except FileNotFoundError:
+        pass
+    except Exception as e:  # noqa: BLE001
+        print(f"FAV could not load ({e}); starting fresh", flush=True)
+    FAV["eng"] = eng
+
+
+def fav_save() -> None:
+    eng = FAV["eng"]
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = FAV_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"ver": 1, "enabled": FAV["enabled"], "engine": eng.dump()}, default=str))
+        tmp.replace(FAV_FILE)
+        eng.dirty, FAV["saved"] = False, time.time()
+    except Exception as e:  # noqa: BLE001
+        print(f"FAV could not save ({e})", flush=True)
+
+
+def _quote(v: Any) -> Optional[float]:
+    return _num(v.get("value") if isinstance(v, dict) else v)
+
+
+def fav_market(ev: Dict[str, Any], m: Any) -> Optional[Dict[str, Any]]:
+    """One game market from the exchange's listing, in the shape favs.Favs wants (None: not a pregame market)."""
+    m = to_plain(m)
+    if not isinstance(m, dict) or not m.get("slug") or m.get("closed") or m.get("active") is False:
+        return None
+    if "future" in f"{m.get('marketType', '')} {m.get('sportsMarketTypeV2', '')}".lower():
+        return None
+    if m.get("status") and "OPEN" not in str(m.get("status")).upper():
+        return None
+    if ev.get("live") is True or str(ev.get("period") or "NS").upper() not in ("NS", "NONE", ""):
+        return None
+    start = _ts(m.get("gameStartTime")) or _ts(ev.get("startTime")) or _ts(ev.get("startDate"))
+    names: Dict[str, str] = {}
+    for sd in m.get("marketSides") or []:
+        if not isinstance(sd, dict):
+            continue
+        team = sd.get("team") if isinstance(sd.get("team"), dict) else {}
+        nm = team.get("name") or sd.get("description") or ""
+        names["long" if sd.get("long") else "short"] = str(nm)
+    base = str(m.get("titleShort") or m.get("title") or "").strip()
+    if not names.get("long") or not names.get("short") or names["long"] == names["short"]:
+        who_ = names.get("long") or base or "Yes"
+        names = {"long": f"{who_}: Yes", "short": f"{who_}: No"}
+    kind = str(m.get("sportsMarketType") or m.get("marketType") or "")
+    title = str(ev.get("title") or m.get("question") or m["slug"])
+    if str(m.get("marketType") or "").lower() != "moneyline" and base and base not in title:
+        title += f" ({base})"
+    return {"slug": m["slug"], "event": ev.get("slug"), "title": title, "kind": kind, "start": start,
+            "end": _ts(m.get("endDate")), "names": names, "fee_k": _num(m.get("feeCoefficient")),
+            "league": str(ev.get("seriesSlug") or ""), "category": str(ev.get("category") or m.get("category") or ""),
+            "bid": _quote(m.get("bestBidQuote")), "ask": _quote(m.get("bestAskQuote"))}
+
+
+def fav_scan(now: float) -> List[Dict[str, Any]]:
+    """Every pregame market of every game starting in the next FAV_AHEAD_H hours, with its best bid / ask."""
+    c, out, seen, pages, first_ids = market_client(), [], set(), 0, set()
+    off, info = 0, Counter()
+    while pages < 25:
+        r = to_plain(c.events.list({"startTimeMin": _iso(now), "startTimeMax": _iso(now + FAV_AHEAD_H * 3600),
+                                    "limit": 100, "offset": off}))
+        evs = _items(r, "events")
+        pages += 1
+        if not evs or (evs[0].get("id") if isinstance(evs[0], dict) else None) in first_ids:
+            break  # empty, or the exchange ignored the offset and sent the first page again
+        first_ids.add(evs[0].get("id") if isinstance(evs[0], dict) else None)
+        for ev in evs:
+            if not isinstance(ev, dict) or ev.get("id") in seen or "updown" in str(ev.get("slug", "")).replace("-", ""):
+                continue
+            seen.add(ev.get("id"))
+            info["events"] += 1
+            for m in ev.get("markets") or []:
+                x = fav_market(ev, m)
+                if x:
+                    out.append(x)
+                    info["markets"] += 1
+                    info["quoted"] += x["bid"] is not None and x["ask"] is not None
+        if len(evs) < 100:
+            break
+        off += len(evs)
+    FAV["scan"] = {"t": int(now), "pages": pages, **info}
+    return out
+
+
+def fav_on_md(d: Any) -> None:
+    """One message from the favorites price stream: update the book and let waiting orders fill."""
+    FAV["ws_alive"] = time.time()
+    d = to_plain(d)
+    md = d.get("marketData", d) if isinstance(d, dict) else {}
+    slug = md.get("marketSlug") or md.get("slug")
+    if not slug or slug not in FAV["watch"]:
+        return
+    bid, ask = _book_top(d)
+    prev = FAV["books"].get(slug) or {}
+    if md.get("bids") is None:
+        bid = prev.get("bid")
+    if md.get("offers", md.get("asks")) is None:
+        ask = prev.get("ask")
+    stats = md.get("stats") if isinstance(md.get("stats"), dict) else {}
+    FAV["books"][slug] = {"bid": bid, "ask": ask, "ts": time.time()}
+    for o in FAV["eng"].on_book(slug, bid, ask, time.time(), _quote(stats.get("lastTradePx")),
+                                _num(stats.get("sharesTraded"))):
+        print(f"FAV filled {o['name']} at {o['px']} ({o['title']}, {o.get('fill_how')})", flush=True)
+
+
+async def fav_ws_task() -> None:
+    """Its own Polymarket US market-data stream for the markets where a pretend order is waiting, so a seller who
+    comes down to the order's price is seen the moment it happens. Read-only."""
+    await asyncio.sleep(100)
     if not (POLY_SDK and os.environ.get("POLYMARKET_KEY_ID") and os.environ.get("POLYMARKET_SECRET_KEY")):
         return
-    c, now = market_client(), time.time()
-    tries = [("events next 36h", lambda: c.events.list({"startTimeMin": _iso(now), "startTimeMax": _iso(now + 36 * 3600),
-                                                         "limit": 100})),
-             ("events active", lambda: c.events.list({"active": True, "closed": False, "limit": 100})),
-             ("markets active", lambda: c.markets.list({"active": True, "closed": False, "limit": 100})),
-             ("sports", lambda: c.sports.list())]
-    pick = None
-    for name, fn in tries:
+    delay, n = 5, 0
+    while True:
+        mws, closed, subs, t0 = None, asyncio.Event(), set(), time.time()
         try:
-            r = to_plain(await asyncio.to_thread(fn))
+            mws = market_client().ws.markets()
+            mws.on("market_data", fav_on_md)
+            mws.on("heartbeat", lambda *a: FAV.__setitem__("ws_alive", time.time()))
+            mws.on("error", lambda e: print(f"FAVWS error: {str(e)[:200]}", flush=True))
+            mws.on("close", lambda *a: closed.set())
+            await mws.connect()
+            FAV["ws_alive"], delay = time.time(), 5
+            print("FAVWS connected", flush=True)
+            while not closed.is_set():
+                eng = FAV["eng"]
+                FAV["watch"] = {o["slug"] for o in eng.waiting()} if eng else set()
+                new = sorted(FAV["watch"] - subs)
+                for i in range(0, len(new), 10):
+                    batch = new[i:i + 10]
+                    n += 1
+                    try:
+                        await mws.subscribe(f"fav-{n}", "SUBSCRIPTION_TYPE_MARKET_DATA", batch)
+                    except Exception as e:  # noqa: BLE001
+                        print(f"FAVWS subscribe failed: {str(e)[:160]}", flush=True)
+                    subs.update(batch)
+                if time.time() - FAV["ws_alive"] > 120 and FAV["watch"]:
+                    print("FAVWS quiet for 2 minutes, reconnecting", flush=True)
+                    break
+                if time.time() - t0 > 6 * 3600 and len(subs) > 2 * len(FAV["watch"]) + 20:
+                    break  # start clean now and then, dropping markets that no longer have an order
+                await asyncio.sleep(2)
+        except asyncio.CancelledError:
+            raise
         except Exception as e:  # noqa: BLE001
-            print(f"FAVPROBE {name}: error {describe_exc(e)[:300]}", flush=True)
-            continue
-        items = r if isinstance(r, list) else next((v for v in r.values() if isinstance(v, list)), []) \
-            if isinstance(r, dict) else []
-        other = [i for i in items if isinstance(i, dict) and "updown" not in str(i.get("slug", "")).replace("-", "")]
-        cats = Counter(str(i.get("category") or i.get("seriesSlug") or i.get("sport") or "?") for i in other)
-        print(f"FAVPROBE {name}: top keys {list(r.keys()) if isinstance(r, dict) else 'list'} | {len(items)} items, "
-              f"{len(other)} not BTC rounds | categories {dict(cats.most_common(12))} | item keys "
-              f"{sorted(other[0].keys()) if other else []}", flush=True)
-        for i in other[:2]:
-            print(f"FAVPROBE {name} sample: {json.dumps(_slim(i), default=str)[:2500]}", flush=True)
-        if pick is None:
-            for i in other:
-                mk = [m for m in (i.get("markets") or []) if isinstance(m, dict) and m.get("slug")]
-                if mk:
-                    pick = mk[0]["slug"]
-                    break
-                if name.startswith("markets") and i.get("slug"):
-                    pick = i["slug"]
-                    break
-    if pick:
-        for name, fn in (("market", lambda: c.markets.retrieve_by_slug(pick)), ("book", lambda: c.markets.book(pick)),
-                         ("bbo", lambda: c.markets.bbo(pick))):
-            try:
-                r = to_plain(await asyncio.to_thread(fn))
-                print(f"FAVPROBE {name} {pick}: {json.dumps(_slim(r), default=str)[:2500]}", flush=True)
-            except Exception as e:  # noqa: BLE001
-                print(f"FAVPROBE {name} {pick}: error {describe_exc(e)[:200]}", flush=True)
+            print(f"FAVWS failed: {describe_exc(e)[:300]}", flush=True)
+            delay = min(300, delay * 2)
+        finally:
+            if mws is not None:
+                try:
+                    await mws.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        await asyncio.sleep(delay)
 
 
-def us_audit() -> List[str]:
-    """READ-ONLY look at the owner's Polymarket US account and the SDK itself: which order intents / time-in-force
-    values exist and how they're documented, plus recent orders, fills, activities and positions. Written to the
-    server log as USAUDIT lines so order handling can be checked against what the exchange really did.
-    Never places, changes or cancels anything."""
-    import inspect
-    out: List[str] = []
-    try:
-        import polymarket_us as pm  # type: ignore
-    except Exception as e:  # noqa: BLE001
-        return [f"sdk not importable: {e}"]
-    out.append(f"sdk version {getattr(pm, '__version__', '?')} file {getattr(pm, '__file__', '?')}")
-    # enums / constants that say what an intent or a time-in-force means
-    seen = set()
-    for modname in [m for m in sys.modules if m == "polymarket_us" or m.startswith("polymarket_us.")]:
-        mod = sys.modules.get(modname)
-        for name in dir(mod):
-            if not re.search(r"intent|timeinforce|tif|ordertype|side|outcome", name, re.I) or name in seen:
-                continue
-            seen.add(name)
-            obj = getattr(mod, name, None)
-            members = getattr(obj, "__members__", None)
-            if members:
-                out.append(f"enum {modname}.{name}: {list(members)[:20]}")
-            elif isinstance(obj, (str, int)):
-                out.append(f"const {modname}.{name} = {obj!r}")
-            elif getattr(obj, "__doc__", None) and inspect.isclass(obj):
-                out.append(f"class {modname}.{name}: {str(obj.__doc__)[:400]!r}")
-    client = get_client()
-    for ns in [n for n in dir(client) if not n.startswith("_")]:
-        obj = getattr(client, ns, None)
-        meths = [m for m in dir(obj) if not m.startswith("_") and callable(getattr(obj, m, None))]
-        if meths and not callable(obj):
-            out.append(f"client.{ns}: {meths[:30]}")
-    for tname in ("CreateOrderParams", "ClosePositionParams", "PreviewOrderParams", "GetUserPositionsParams"):
-        for modname in ("polymarket_us.types.orders", "polymarket_us.types.portfolio"):
-            t = getattr(sys.modules.get(modname), tname, None)
-            if t is not None:
-                out.append(f"type {tname}: {getattr(t, '__annotations__', {})}")
-    for path in ("orders.create", "orders.close_position", "orders.list", "portfolio.positions",
-                 "portfolio.activities", "orders.preview", "ws.markets", "ws.private", "markets.book", "markets.bbo"):
-        obj = client
+async def fav_task() -> None:
+    """The favorites test's clock: list upcoming games every few minutes and place pretend orders on favorites,
+    cancel unfilled ones just before the start, and read each game's result from the exchange afterwards."""
+    await asyncio.sleep(75)
+    if not (POLY_SDK and os.environ.get("POLYMARKET_KEY_ID") and os.environ.get("POLYMARKET_SECRET_KEY")):
+        print("FAV off: no Polymarket US keys", flush=True)
+        return
+    while True:
+        now = time.time()
+        eng = FAV["eng"]
         try:
-            for part in path.split("."):
-                obj = getattr(obj, part)
-        except AttributeError:
-            continue
-        try:
-            sig = str(inspect.signature(obj))
-        except (TypeError, ValueError):
-            sig = "?"
-        out.append(f"doc {path}{sig}: {str(inspect.getdoc(obj) or '')[:1500]!r}")
-    # the market-data websocket: what object it returns and how to subscribe (no connection is opened here)
-    try:
-        wsobj = client.ws.markets
-        out.append(f"ws.markets type {type(wsobj).__name__}")
-        import inspect as _i
-        mod = _i.getmodule(wsobj)
-        out.append(f"ws.markets module {getattr(mod, '__name__', '?')}")
-        for modname in [m for m in sys.modules if m.startswith("polymarket_us") and "ws" in m.lower()]:
-            mm = sys.modules[modname]
-            for name in dir(mm):
-                obj = getattr(mm, name, None)
-                if _i.isclass(obj) and getattr(obj, "__module__", "") == modname:
-                    meths = {m: str(_i.signature(getattr(obj, m)))[:120] for m in dir(obj)
-                             if not m.startswith("_") and callable(getattr(obj, m, None))}
-                    out.append(f"ws class {modname}.{name}: doc={str(_i.getdoc(obj) or '')[:300]!r} methods={meths}")
-    except Exception as e:  # noqa: BLE001
-        out.append(f"ws inspect failed: {e}")
-    # read-only account history
-    for path, args in (("portfolio.positions", ()), ("portfolio.activities", ()), ("orders.list", ()),
-                       ("orders.open", ()), ("orders.history", ()), ("portfolio.fills", ()), ("account.activities", ())):
-        obj = client
-        try:
-            for part in path.split("."):
-                obj = getattr(obj, part)
-        except AttributeError:
-            continue
-        try:
-            res = to_plain(obj(*args))
-            if path == "portfolio.activities" and isinstance(res, dict):
-                for a in (res.get("activities") or [])[:25]:
-                    out.append("activity " + _activity_line(a))
-            else:
-                out.append(f"{path}: {_jline(res, 3500)}")
+            if now - FAV["scan_t"] >= FAV_SCAN_SEC:
+                FAV["scan_t"] = now
+                mk = await asyncio.to_thread(fav_scan, time.time())
+                now = time.time()
+                placed = 0
+                for m in mk:
+                    slug, b = m["slug"], FAV["books"].get(m["slug"])
+                    if eng.has_order(slug):  # the stream is quiet for it: the listing's prices stand in
+                        if not b or now - b["ts"] > 90:
+                            for o in eng.on_book(slug, m["bid"], m["ask"], now):
+                                print(f"FAV filled {o['name']} at {o['px']} ({o['title']}, from the listing)", flush=True)
+                        continue
+                    if FAV["enabled"] and eng.consider(m, m["bid"], m["ask"], now):
+                        placed += 1
+                v = eng.view(now)
+                print(f"FAVSCAN {json.dumps(FAV['scan'])} | placed {placed} | waiting {v['maker']['waiting']}, "
+                      f"filled {v['maker']['filled']}, settled {v['maker']['n']} ({v['maker']['pnl']:+.2f}) | "
+                      f"skips {json.dumps(dict(list(v['skips'].items())[:6]))}", flush=True)
+            for o in eng.tick(now):
+                pass
+            due = [s for s in eng.to_settle(now) if now - FAV["settle_t"].get(s, 0) >= 900][:15]
+            for slug in due:
+                FAV["settle_t"][slug] = now
+                try:
+                    raw = to_plain(await asyncio.to_thread(market_client().markets.retrieve_by_slug, slug))
+                except Exception as e:  # noqa: BLE001
+                    print(f"FAV result {slug}: {describe_exc(e)[:160]}", flush=True)
+                    continue
+                won = us_long_won(raw if isinstance(raw, dict) else {})
+                if eng.settle(slug, won, time.time()) and won is not None:
+                    print(f"FAV result {slug}: LONG {'won' if won else 'lost'}", flush=True)
+            if eng.dirty and time.time() - FAV["saved"] > 15:
+                fav_save()
+        except asyncio.CancelledError:
+            raise
         except Exception as e:  # noqa: BLE001
-            out.append(f"{path}: error {describe_exc(e)[:300]}")
-    return out
+            print(f"FAV error: {describe_exc(e)[:300]}", flush=True)
+        await asyncio.sleep(5)
+
+
+def fav_view() -> Dict[str, Any]:
+    eng = FAV["eng"]
+    v = eng.view()
+    v["enabled"] = FAV["enabled"]
+    v["stream"] = "live" if time.time() - FAV["ws_alive"] < 60 else "down"
+    v["scan"] = FAV["scan"]
+    return v
 
 
 def _activity_line(a: Dict[str, Any]) -> str:
@@ -3859,6 +3946,7 @@ async def lifespan(_app: FastAPI):
     load_state()
     load_shared()
     usp_load()
+    fav_load()
     for u in ACC.users():
         load_user(u["id"])
     if ACC.users():
@@ -3872,7 +3960,7 @@ async def lifespan(_app: FastAPI):
     tasks = [asyncio.create_task(f()) for f in
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
               lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task, us_lab_task, us_check_task,
-              us_result_task, hires_task, fast_task, fav_probe_task)]
+              us_result_task, hires_task, fast_task, fav_task, fav_ws_task)]
     try:
         yield
     finally:
@@ -4579,6 +4667,31 @@ def usp_apply(raw: Dict[str, Any]) -> Dict[str, Any]:
     add_log(f"[US PAPER] Settings: {json.dumps(USP['v'])} stake ${USP['stake'] or cfg['stake_usd']:.0f}"
             f"{'' if USP['enabled'] else ' (paused)'}")
     return json.loads(json.dumps(usp_view(), default=str))
+
+
+class FavSettings(BaseModel):
+    enabled: Optional[bool] = None
+    reset: Optional[bool] = None
+
+
+@app.get("/favs")
+async def favs_view(x_admin_token: str = Header(default="")):
+    """Owner only: the Favorites paper test (pretend waiting orders on pregame favorites on Polymarket US)."""
+    require_auth(x_admin_token)
+    return json.loads(json.dumps(fav_view(), default=str))
+
+
+@app.post("/favs/settings")
+async def favs_settings(body: FavSettings, x_admin_token: str = Header(default="")):
+    require_auth(x_admin_token)
+    if body.enabled is not None:
+        FAV["enabled"] = bool(body.enabled)
+        FAV["eng"].note("Placing new orders: " + ("on" if FAV["enabled"] else "paused"))
+    if body.reset:
+        FAV["eng"] = favs.Favs({k: FAV["eng"].cfg[k] for k in ("lo", "hi", "stake")})
+        FAV["eng"].note("Started a fresh count")
+    fav_save()
+    return json.loads(json.dumps(fav_view(), default=str))
 
 
 @app.post("/us/lab/run")

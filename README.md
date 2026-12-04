@@ -14,6 +14,10 @@ A 24/7 scalping desk for Polymarket's 5-minute Bitcoin Up/Down rounds. Runs on R
 - `uslab.py` - Polymarket US's own trading rules (taker fees, resting orders that fill only when the price trades
   through them, its start price) in one engine. It runs the owner's US paper account live, every second, and the US lab
   (`lab.py DATA_DIR --us`, every 3 hours), which replays recorded US order books with different ways of trading.
+- `favs.py` - the Favorites paper test (owner only, Favorites tab): before sports games start on Polymarket US it
+  leaves a pretend buy at the best bid on the heavy favorite (80-95c), counts it only when a real seller comes down to
+  that price, and holds it to the exchange's result. It compares that with buying at the ask right away and checks how
+  often favorites at each price really win. Read-only: it never places an order. Saved in `DATA_DIR/favorites.json`.
   Both show in the Polymarket US tab (owner, Pro view).
 - `index.html` - the dashboard. Simple view (new accounts) or Pro view (everything); the ? button explains anything
   you tap in plain English.

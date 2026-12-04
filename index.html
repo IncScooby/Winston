@@ -339,6 +339,8 @@ body.explain .tipOn{outline:2px solid var(--sk);outline-offset:2px}
 .usl .a{font-size:13px;min-width:0}.usl .a .side{margin-right:6px}.usl .r{font:700 13px var(--mono);text-align:right}.usl small{grid-column:1/-1;color:var(--mu);font-size:12px;line-height:1.45}
 .usl>div.chk{background:transparent;border-bottom-style:dashed}.usl>div.chk .a{color:var(--mu)}
 .usl>div.hi{box-shadow:inset 3px 0 0 var(--up);background:rgba(80,220,160,.07)}
+.fbar{display:flex;flex-wrap:wrap;gap:6px 14px;margin:2px 0 12px;font-size:12px;color:var(--mu)}.fbar span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--ln2);vertical-align:0}.fbar span.ok{color:var(--tx)}.fbar span.ok::before{background:var(--up)}
+#favW,#favH,#favR{max-height:340px;overflow-y:auto}#p_fav h3{margin-top:16px}#p_fav .lab table{width:100%}#p_fav .lab td,#p_fav .lab th{padding:3px 5px}
 #usLab .best{margin:8px 0;padding:8px 10px;border:1px solid var(--up);border-radius:8px}
 .shd{margin:0 0 10px;padding:10px 12px;border:1px solid var(--ln2);border-radius:10px;background:var(--pn2);font-size:13px;line-height:1.5}.shd>div{margin-top:4px}.shd span{display:inline-block;min-width:44px;color:var(--mu)}
 .fxl{list-style:none;margin:8px 0 0;padding:0}.fxl li{padding:10px 0;border-bottom:1px solid var(--ln)}.fxl .h{display:flex;justify-content:space-between;gap:10px;font-weight:700;font-size:14px}
@@ -349,6 +351,7 @@ body.explain .tipOn{outline:2px solid var(--sk);outline-offset:2px}
 <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
 <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 4v16h16M8 15l3-4 3 2 5-6"/></symbol>
 <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 6h9M4 10h14M4 14h6M4 18h11"/></symbol><symbol id="i-wallet" viewBox="0 0 24 24"><path d="M4 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h11M16 14h2"/></symbol>
+<symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></symbol>
 <symbol id="i-award" viewBox="0 0 24 24"><circle cx="12" cy="9" r="5"/><path d="m8.5 13.5-1.5 7.5 5-3 5 3-1.5-7.5"/></symbol>
 <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
 <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
@@ -405,7 +408,7 @@ body.explain .tipOn{outline:2px solid var(--sk);outline-offset:2px}
 <div class="say" id="sayWin"><svg class="ic"><use href="#i-cpu"/></svg><div><b>Winston</b> <span id="sayW">…</span></div></div>
 </div></div>
 <div class="card tabsc">
-<div class="tabs" id="tabs"><button data-t="ctl" class="on"><svg class="ic"><use href="#i-sliders"/></svg>Controls</button><button data-t="pro" class="pro-only"><svg class="ic"><use href="#i-chart"/></svg>Pro chart</button><button data-t="trd"><svg class="ic"><use href="#i-wallet"/></svg>Trades</button><button data-t="str" class="pro-only"><svg class="ic"><use href="#i-award"/></svg>Streaks</button><button data-t="brn" class="pro-only"><svg class="ic"><use href="#i-cpu"/></svg>Signals</button><button data-t="log" class="pro-only"><svg class="ic"><use href="#i-list"/></svg>Log</button><button data-t="us" id="tabUS" class="pro-only" hidden><svg class="ic"><use href="#i-book"/></svg>Polymarket US</button><button data-t="usr" id="tabUsr" hidden><svg class="ic"><use href="#i-users"/></svg>Users</button></div>
+<div class="tabs" id="tabs"><button data-t="ctl" class="on"><svg class="ic"><use href="#i-sliders"/></svg>Controls</button><button data-t="pro" class="pro-only"><svg class="ic"><use href="#i-chart"/></svg>Pro chart</button><button data-t="trd"><svg class="ic"><use href="#i-wallet"/></svg>Trades</button><button data-t="str" class="pro-only"><svg class="ic"><use href="#i-award"/></svg>Streaks</button><button data-t="brn" class="pro-only"><svg class="ic"><use href="#i-cpu"/></svg>Signals</button><button data-t="log" class="pro-only"><svg class="ic"><use href="#i-list"/></svg>Log</button><button data-t="us" id="tabUS" class="pro-only" hidden><svg class="ic"><use href="#i-book"/></svg>Polymarket US</button><button data-t="fav" id="tabFav" class="pro-only" hidden><svg class="ic"><use href="#i-star"/></svg>Favorites</button><button data-t="usr" id="tabUsr" hidden><svg class="ic"><use href="#i-users"/></svg>Users</button></div>
 <div class="pane on" id="p_ctl">
 <div class="mu pro-only" style="font-size:12px">Presets set every control at once. The highlighted one matches your current settings.</div><div class="mu simple-only" style="font-size:13px">Pick a style. Each one sets all of Winston's settings at once. The highlighted one is in use now.</div>
 <div class="pre" id="pre"></div>
@@ -458,6 +461,19 @@ body.explain .tipOn{outline:2px solid var(--sk);outline-offset:2px}
 <div class="mu" id="usNoT" style="padding:10px 2px">No trades yet. They show up here as the US paper account trades.</div>
 <h3 style="margin-top:16px">US lab</h3>
 <div class="lab" id="usLab"><p class="hint">Loading…</p></div>
+</div>
+<div class="pane" id="p_fav">
+<div class="ushd"><h3>Favorites test <span class="mu" style="font-weight:500">(paper)</span></h3><button class="tgl" role="switch" id="favOn" aria-checked="false" data-tip="On: keeps placing new pretend orders before games. Off: places no new ones, but still follows the ones already placed to their results."><i></i><span>Off</span></button></div>
+<p class="hint" id="favSince">Before a game starts, Winston leaves a pretend buy on the heavy favorite (80 to 95¢) at the best bid on Polymarket US. It counts only if a real seller comes down to that price, and it is held to the final result. No fee, plus Polymarket US's small rebate for waiting orders. Nothing real is traded.</p>
+<div class="fbar" id="favPass"></div>
+<div class="tiles" id="favTiles"></div>
+<h3>Price check <span class="mu" style="font-weight:500">(every favorite seen, filled or not)</span></h3>
+<div class="lab"><div class="lt"><table><thead><tr><th>Price</th><th>Games</th><th>Avg price</th><th>Won</th><th data-tip="Won minus the price paid, in points. Above 0 means favorites at that price won more often than their price said.">Edge</th></tr></thead><tbody id="favB"></tbody></table></div><p class="hint" id="favCmp" style="margin:8px 0 0"></p></div>
+<h3>Waiting for a seller</h3><div class="usl" id="favW"></div><p class="mu" id="favWn" style="padding:4px 2px">None right now.</p>
+<h3>Filled, waiting for the result</h3><div class="usl" id="favH"></div><p class="mu" id="favHn" style="padding:4px 2px">None right now.</p>
+<h3>Results</h3><div class="usl" id="favR"></div><p class="mu" id="favRn" style="padding:4px 2px">No results yet. Games are usually decided a few hours after they start.</p>
+<p class="hint" id="favSt" style="margin-top:12px"></p>
+<div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" id="favFresh" data-tip="Clears every order and result so far and starts the count again.">Start fresh</button></div>
 </div>
 <div class="pane" id="p_usr"><div class="row sp" style="margin-bottom:10px"><span class="hint" id="usrSt">Accounts on this desk.</span><button class="btn" id="usrReload">Refresh</button></div><div class="utw"><table class="ut"><thead><tr><th>Username</th><th>Joined</th><th>Last login</th><th>Mode</th><th class="n">Paper P&amp;L</th><th class="n">Live P&amp;L</th><th>Keys linked</th><th>Live access</th><th><span class="sr">Remove</span></th></tr></thead><tbody id="usrBody"></tbody></table></div><p class="hint" style="margin:10px 2px 0">Live access lets an account switch on real-money trading. Without it the account can only paper trade.</p>
 <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:14px"><button class="btn" id="comBtn">Community report</button><button class="btn" id="comRun">Run it now</button><button class="btn" id="comDl">Download community data (zip)</button></div>
@@ -972,7 +988,7 @@ $("amOut").onclick=logout;
 function applyMe(me){ME=me||null;const own=!!me&&me.role==="owner";
  $("acctWrap").hidden=!me;if(!me)closeMenu();
  else{$("acctName").textContent=me.username||"Account";$("amName").textContent=me.username||"";$("amRole").textContent=own?"Owner":me.live_approved?"Live trading approved":"Paper trading"}
- $("tabUsr").hidden=!own;$("tabUS").hidden=!own;if(!own&&($("tabUsr").classList.contains("on")||$("tabUS").classList.contains("on")))document.querySelector('#tabs [data-t="ctl"]').click();
+ $("tabUsr").hidden=!own;$("tabUS").hidden=!own;$("tabFav").hidden=!own;if(!own&&($("tabUsr").classList.contains("on")||$("tabUS").classList.contains("on")||$("tabFav").classList.contains("on")))document.querySelector('#tabs [data-t="ctl"]').click();
  if(me&&me.needs_terms&&!AUTH&&!$("termsModal").classList.contains("show")&&Date.now()-TACC>4000)
   openTerms("terms",{lock:true,fresh:true,accept:"I agree",onAccept:async v=>{await post("/auth/accept-terms",{version:v});TACC=Date.now();if(S&&S.me)S.me.needs_terms=false;toast("Thanks. The updated terms are accepted.")}})}
 /* owner: Users tab */
@@ -1093,6 +1109,45 @@ $("usOn").onclick=async()=>{if(!US)return;const b=$("usOn");b.disabled=true;
 $("tabUS").addEventListener("click",()=>usLoad(true));
 setInterval(()=>{if(usOpen())usLoad()},2500);
 document.addEventListener("visibilitychange",()=>{if(usOpen())usLoad()});
+/* ===== Favorites tab (owner, Pro): pretend waiting buys on pregame favorites on Polymarket US ===== */
+let FV=null,FVN=0;
+const favOpen=()=>$("p_fav").classList.contains("on")&&document.visibilityState==="visible";
+const fvWhen=t=>{const s=t-Date.now()/1000,a=Math.round(Math.abs(s)/60),h=Math.floor(a/60),m=a%60;return (s<0?"Started ":"Starts in ")+(h?h+"h ":"")+m+"m"+(s<0?" ago":"")};
+const fvDay=t=>new Date(t*1000).toLocaleString([],{weekday:"short",hour:"numeric",minute:"2-digit"});
+function favRender(d){FV=d;const M=d.maker||{},K=d.taker||{},P=d.pass||{},c=d.cfg||{};
+ const on=!!d.enabled,t=$("favOn");t.setAttribute("aria-checked",String(on));t.querySelector("span").textContent=on?"On":"Off";
+ const bar=(k,txt)=>`<span class="${P[k]?"ok":""}">${txt}</span>`;
+ $("favPass").innerHTML="<b style='color:var(--tx)'>"+(d.passed?"Passed the bar for real money.":"Bar before real money:")+"</b>"
+  +bar("enough",(M.n||0)+" of "+(c.pass_n||300)+" filled bets settled")+bar("profit","profit after fees")+bar("halves","older and newer half both profitable");
+ const tile=(l,v,cl,tip)=>`<div class="tile"${tip?` data-tip="${esc(tip)}"`:""}><small>${l}</small><b class="${cl||""}">${v}</b></div>`;
+ $("favTiles").innerHTML=tile("Profit, "+(M.n||0)+" settled",usd(M.pnl||0),M.n?cls(M.pnl):"","Filled pretend orders that have a result, at the price they waited at, plus the rebate. Stake "+plain(c.stake||10)+" each.")
+  +tile("Won",M.n?Math.round(M.win_rate*100)+"%":"–","",M.avg_px?"Average price paid "+cents(M.avg_px)+". A favorite bought at 88¢ needs to win more than 88% of the time to profit.":"")
+  +tile("Return",M.roi!=null?(M.roi*100).toFixed(1)+"%":"–",M.roi!=null?cls(M.roi):"","Profit per dollar spent on filled orders.")
+  +tile("Filled",M.fill_rate!=null?Math.round(M.fill_rate*100)+"%":"–","","Share of orders that found a seller before the game started. The rest were cancelled.")
+  +tile("Buying right away",K.n?usd(K.pnl):"–",K.n?cls(K.pnl):"","The same favorites bought at the ask the moment Winston saw them, paying the taker fee ("+(d.fees||{}).taker_k+"), "+(K.n||0)+" games. This is what waiting is compared with.");
+ const B=d.buckets||[];
+ $("favB").innerHTML=B.map(b=>`<tr><td>${b.band}</td><td>${b.n}</td><td>${b.n?cents(b.price):"–"}</td><td>${b.n?Math.round(b.won*100)+"%":"–"}</td><td class="${b.n?cls(b.edge_pts):""}">${b.n?(b.edge_pts>0?"+":"")+b.edge_pts+" pts":"–"}</td></tr>`).join("");
+ const Ms=d.missed||{};
+ $("favCmp").textContent=Ms.n?"Orders that never found a seller won "+Math.round(Ms.win_rate*100)+"% of the time ("+Ms.n+" game"+(Ms.n===1?"":"s")+"). If that is much higher than the filled ones, sellers mostly show up when the favorite is in trouble.":"";
+ const row=(o,r,sm)=>`<div><span class="a"><b>${esc(o.name)}</b> at ${cents(o.fill_px||o.px)}</span><b class="r ${r!=null&&typeof r==="number"?cls(r):""}">${r==null?"":typeof r==="number"?usd(r):esc(r)}</b><small>${esc(o.title)}. ${sm}</small></div>`;
+ const W=d.waiting||[],H=d.holding||[],R=d.recent||[];
+ $("favW").innerHTML=W.map(o=>row(o,null,fvWhen(o.start)+", "+fvDay(o.start)+".")).join("");$("favWn").hidden=!!W.length;
+ $("favH").innerHTML=H.map(o=>row(o,"waiting",fvWhen(o.start)+".")).join("");$("favHn").hidden=!!H.length;
+ $("favR").innerHTML=R.map(o=>o.status==="filled"?row(o,o.pnl,(o.won?"Won":"Lost")+". "+fvDay(o.start)+". Buying right away would have made "+usd(o.taker_pnl)+".")
+   :row(o,"no fill",(o.won?"Won":"Lost")+" without us. "+fvDay(o.start)+".")).join("");$("favRn").hidden=!!R.length;
+ const S=d.scan||{};
+ $("favSt").innerHTML=`<span class="usdot${d.stream==="live"?" on":""}"></span>Price stream ${d.stream==="live"?"live":"down"}.`
+  +(S.t?` Last look at ${new Date(S.t*1000).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})}: ${S.events||0} upcoming games, ${S.markets||0} markets.`:" First look a minute after an update.")
+  +(d.started?` Counting since ${new Date(d.started*1000).toLocaleString([],{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}.`:"")}
+async function favLoad(){if(!(ME&&ME.role==="owner"))return;const n=++FVN;
+ try{const d=await api("/favs");if(n===FVN)favRender(d)}catch(e){if(n===FVN&&!FV)$("favSt").textContent="Could not load the Favorites test: "+e.message}}
+$("favOn").onclick=async()=>{if(!FV)return;const b=$("favOn");b.disabled=true;
+ try{const d=await post("/favs/settings",{enabled:!FV.enabled});favRender(d);toast(d.enabled?"Favorites test on":"No new Favorites orders (open ones still followed)")}catch(e){toast(e.message,true)}b.disabled=false};
+$("favFresh").onclick=async()=>{if(!confirm("Clear every Favorites order and result so far and start the count again?"))return;
+ try{const d=await post("/favs/settings",{reset:true});favRender(d);toast("Favorites test restarted")}catch(e){toast(e.message,true)}};
+$("tabFav").addEventListener("click",favLoad);
+setInterval(()=>{if(favOpen())favLoad()},10000);
+document.addEventListener("visibilitychange",()=>{if(favOpen())favLoad()});
 $("tabUsr").addEventListener("click",loadUsers);$("usrReload").onclick=loadUsers;
 (function(){const apply=t=>{document.documentElement.dataset.theme=t==="vice"?"vice":"";document.querySelector("meta[name=theme-color]").content=t==="vice"?"#2d0b4e":"#0b1018";
   const v=t==="vice";Object.assign(CL,v?{up:"#2ef2d0",dn:"#ff3d9a",am:"#ffb86b",sk:"#8ab0ff",mu:"#bb9fe0",tx:"#fff1fb",bg:"#12061f"}:{up:"#3ddc97",dn:"#ff6b6b",am:"#f2b84b",sk:"#6aa8ff",mu:"#8b97ab",tx:"#e8e6df",bg:"#0b1018"})};
@@ -1223,6 +1278,7 @@ const TP={
 "[data-t=brn]":"What Terry and Winston are thinking, live.",
 "[data-t=log]":"Technical log, data download, live-trading check and the Lab report.",
 "[data-t=us]":"Owner only: a second paper account that trades on Polymarket US's real prices and fees, with resting orders, plus the US lab that tests ways of trading there.",
+"[data-t=fav]":"Owner only: a paper test of waiting buy orders on heavy favorites before sports games on Polymarket US, held to the result.",
 "[data-t=usr]":"Owner only: everyone who signed up, and the community report.",
 "#svPre":"Save all your current settings under a name, so you can switch back to them later.",
 "#pause":"Stop Winston from opening new trades. A trade that is already open is still sold normally.",
