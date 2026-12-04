@@ -3028,16 +3028,21 @@ def _jline(o: Any, n: int = 1800) -> str:
 FAV_FILE = DATA_DIR / "favorites.json"
 FAV_AHEAD_H = float(os.environ.get("FAV_AHEAD_HOURS", "36"))  # look at games starting within this many hours
 FAV_SCAN_SEC = float(os.environ.get("FAV_SCAN_SEC", "180"))
+FAV_VER = 2  # 2: one order per game (the first run placed several on some games): starts a fresh count once
+FAV_WS_CHUNK = 40  # markets per stream subscription (the exchange allows about 10 subscriptions per connection)
 FAV: Dict[str, Any] = {"eng": None, "enabled": True, "books": {}, "watch": set(), "scan_t": 0.0, "scan": {},
-                       "settle_t": {}, "ws_alive": 0.0, "saved": 0.0}
+                       "settle_t": {}, "ws_alive": 0.0, "saved": 0.0, "ws_subs": set(), "ws_full": False}
 
 
 def fav_load() -> None:
     eng = favs.Favs()
     try:
         d = json.loads(FAV_FILE.read_text())
-        eng.load(d.get("engine") or {})
         FAV["enabled"] = bool(d.get("enabled", True))
+        if int(d.get("ver") or 1) >= FAV_VER:
+            eng.load(d.get("engine") or {})
+        else:
+            eng.note("Updated: one order per game. Started a fresh count.")
     except FileNotFoundError:
         pass
     except Exception as e:  # noqa: BLE001
@@ -3050,7 +3055,7 @@ def fav_save() -> None:
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         tmp = FAV_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"ver": 1, "enabled": FAV["enabled"], "engine": eng.dump()}, default=str))
+        tmp.write_text(json.dumps({"ver": FAV_VER, "enabled": FAV["enabled"], "engine": eng.dump()}, default=str))
         tmp.replace(FAV_FILE)
         eng.dirty, FAV["saved"] = False, time.time()
     except Exception as e:  # noqa: BLE001
@@ -3147,18 +3152,28 @@ def fav_on_md(d: Any) -> None:
 
 async def fav_ws_task() -> None:
     """Its own Polymarket US market-data stream for the markets where a pretend order is waiting, so a seller who
-    comes down to the order's price is seen the moment it happens. Read-only."""
+    comes down to the order's price is seen the moment it happens. The exchange allows about 10 subscriptions per
+    connection, so markets go in batches; markets that don't fit are checked from the 3-minute listing instead until
+    the next reconnect. Read-only."""
     await asyncio.sleep(100)
     if not (POLY_SDK and os.environ.get("POLYMARKET_KEY_ID") and os.environ.get("POLYMARKET_SECRET_KEY")):
         return
     delay, n = 5, 0
+
+    def on_err(e: Any) -> None:
+        if "max subscriptions" in str(e).lower():
+            FAV["ws_full"] = True
+        else:
+            print(f"FAVWS error: {str(e)[:200]}", flush=True)
+
     while True:
-        mws, closed, subs, t0 = None, asyncio.Event(), set(), time.time()
+        mws, closed, t0, nsub, unwatched_since = None, asyncio.Event(), time.time(), 0, None
+        FAV["ws_subs"], FAV["ws_full"] = set(), False
         try:
             mws = market_client().ws.markets()
             mws.on("market_data", fav_on_md)
             mws.on("heartbeat", lambda *a: FAV.__setitem__("ws_alive", time.time()))
-            mws.on("error", lambda e: print(f"FAVWS error: {str(e)[:200]}", flush=True))
+            mws.on("error", on_err)
             mws.on("close", lambda *a: closed.set())
             await mws.connect()
             FAV["ws_alive"], delay = time.time(), 5
@@ -3166,19 +3181,34 @@ async def fav_ws_task() -> None:
             while not closed.is_set():
                 eng = FAV["eng"]
                 FAV["watch"] = {o["slug"] for o in eng.waiting()} if eng else set()
-                new = sorted(FAV["watch"] - subs)
-                for i in range(0, len(new), 10):
-                    batch = new[i:i + 10]
+                new = sorted(FAV["watch"] - FAV["ws_subs"])
+                batches: List[List[str]] = []
+                if new and not FAV["ws_full"]:
+                    if nsub == 0:  # at connect: everything in up to 8 batches, keeping 2 for orders placed later
+                        size = max(FAV_WS_CHUNK, -(-len(new) // 8))
+                        batches = [new[i:i + size] for i in range(0, len(new), size)][:8]
+                    elif nsub < 10:
+                        batches = [new[:FAV_WS_CHUNK]]
+                for batch in batches:
                     n += 1
+                    nsub += 1
                     try:
                         await mws.subscribe(f"fav-{n}", "SUBSCRIPTION_TYPE_MARKET_DATA", batch)
+                        FAV["ws_subs"].update(batch)
                     except Exception as e:  # noqa: BLE001
                         print(f"FAVWS subscribe failed: {str(e)[:160]}", flush=True)
-                    subs.update(batch)
+                        break
+                    await asyncio.sleep(0.3)
+                unwatched = FAV["watch"] - FAV["ws_subs"]
+                unwatched_since = (unwatched_since or time.time()) if unwatched else None
+                if unwatched_since and time.time() - unwatched_since > 1800:
+                    print(f"FAVWS {len(unwatched)} markets not on the stream for 30 min: reconnecting to fit them",
+                          flush=True)
+                    break
                 if time.time() - FAV["ws_alive"] > 120 and FAV["watch"]:
                     print("FAVWS quiet for 2 minutes, reconnecting", flush=True)
                     break
-                if time.time() - t0 > 6 * 3600 and len(subs) > 2 * len(FAV["watch"]) + 20:
+                if time.time() - t0 > 6 * 3600 and len(FAV["ws_subs"]) > 2 * len(FAV["watch"]) + 20:
                     break  # start clean now and then, dropping markets that no longer have an order
                 await asyncio.sleep(2)
         except asyncio.CancelledError:
@@ -3209,6 +3239,7 @@ async def fav_task() -> None:
             if now - FAV["scan_t"] >= FAV_SCAN_SEC:
                 FAV["scan_t"] = now
                 mk = await asyncio.to_thread(fav_scan, time.time())
+                mk.sort(key=lambda m: (str(m.get("event")), 0 if re.search(r"moneyline|winner", m["kind"], re.I) else 1))
                 now = time.time()
                 placed = 0
                 for m in mk:
@@ -3221,7 +3252,11 @@ async def fav_task() -> None:
                     if FAV["enabled"] and eng.consider(m, m["bid"], m["ask"], now):
                         placed += 1
                 v = eng.view(now)
-                print(f"FAVSCAN {json.dumps(FAV['scan'])} | placed {placed} | waiting {v['maker']['waiting']}, "
+                kinds = Counter(o.get("kind") or "?" for o in eng.waiting())
+                live = sum(1 for x in FAV["books"].values() if now - x["ts"] < 600)
+                print(f"FAVSCAN {json.dumps(FAV['scan'])} | placed {placed} | stream: {len(FAV['ws_subs'])} markets "
+                      f"subscribed, {live} with a book in the last 10 min{' (connection full)' if FAV['ws_full'] else ''} "
+                      f"| waiting by kind {json.dumps(dict(kinds.most_common(5)))} | waiting {v['maker']['waiting']}, "
                       f"filled {v['maker']['filled']}, settled {v['maker']['n']} ({v['maker']['pnl']:+.2f}) | "
                       f"skips {json.dumps(dict(list(v['skips'].items())[:6]))}", flush=True)
             for o in eng.tick(now):

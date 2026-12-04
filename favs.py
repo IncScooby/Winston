@@ -29,7 +29,8 @@ DEFAULT_CFG: Dict[str, Any] = {
     "max_spread": 0.05,    # skip books wider than this (too thin to trust)
     "place_until": 15,     # stop placing new orders this many minutes before the start
     "cancel_at": 2,        # cancel orders still waiting this many minutes before the start
-    "max_open": 150,       # most orders waiting at once
+    "max_open": 400,       # most orders waiting at once
+    "per_game": 1,         # orders per game (its main market first), so every result is a separate game
     "pass_n": 300,         # the bar before real money: this many filled and settled...
 }
 
@@ -118,6 +119,10 @@ class Favs:
         side = "long" if c["lo"] <= mid <= c["hi"] else "short" if c["lo"] <= 1 - mid <= c["hi"] else None
         if side is None:
             self.skip("no favorite in the band")
+            return None
+        ev = m.get("event")
+        if ev and sum(1 for o in self.orders if o.get("event") == ev) >= c["per_game"]:
+            self.skip("game already has an order")
             return None
         if len(self.waiting()) >= c["max_open"]:
             self.skip("too many waiting")
