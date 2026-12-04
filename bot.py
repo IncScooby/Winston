@@ -3020,6 +3020,64 @@ def _jline(o: Any, n: int = 1800) -> str:
     return json.dumps(to_plain(o), default=str)[:n]
 
 
+def _slim(o: Any, depth: int = 0) -> Any:
+    """A market/event record without its long text and images, for log lines."""
+    o = to_plain(o)
+    if isinstance(o, dict):
+        return {k: _slim(v, depth + 1) for k, v in o.items()
+                if k not in ("description", "rules", "icon", "image", "imageUrl", "iconUrl", "eventMetadata")}
+    if isinstance(o, list):
+        return [_slim(v, depth + 1) for v in o[:6]]
+    return o
+
+
+async def fav_probe_task() -> None:
+    """Once after boot, read-only: what Polymarket US lists besides the BTC rounds (sports games and other events),
+    and what a market, its sides and its book look like, as FAVPROBE log lines. For the Favorites paper test."""
+    await asyncio.sleep(45)
+    if not (POLY_SDK and os.environ.get("POLYMARKET_KEY_ID") and os.environ.get("POLYMARKET_SECRET_KEY")):
+        return
+    c, now = market_client(), time.time()
+    tries = [("events next 36h", lambda: c.events.list({"startTimeMin": _iso(now), "startTimeMax": _iso(now + 36 * 3600),
+                                                         "limit": 100})),
+             ("events active", lambda: c.events.list({"active": True, "closed": False, "limit": 100})),
+             ("markets active", lambda: c.markets.list({"active": True, "closed": False, "limit": 100})),
+             ("sports", lambda: c.sports.list())]
+    pick = None
+    for name, fn in tries:
+        try:
+            r = to_plain(await asyncio.to_thread(fn))
+        except Exception as e:  # noqa: BLE001
+            print(f"FAVPROBE {name}: error {describe_exc(e)[:300]}", flush=True)
+            continue
+        items = r if isinstance(r, list) else next((v for v in r.values() if isinstance(v, list)), []) \
+            if isinstance(r, dict) else []
+        other = [i for i in items if isinstance(i, dict) and "updown" not in str(i.get("slug", "")).replace("-", "")]
+        cats = Counter(str(i.get("category") or i.get("seriesSlug") or i.get("sport") or "?") for i in other)
+        print(f"FAVPROBE {name}: top keys {list(r.keys()) if isinstance(r, dict) else 'list'} | {len(items)} items, "
+              f"{len(other)} not BTC rounds | categories {dict(cats.most_common(12))} | item keys "
+              f"{sorted(other[0].keys()) if other else []}", flush=True)
+        for i in other[:2]:
+            print(f"FAVPROBE {name} sample: {json.dumps(_slim(i), default=str)[:2500]}", flush=True)
+        if pick is None:
+            for i in other:
+                mk = [m for m in (i.get("markets") or []) if isinstance(m, dict) and m.get("slug")]
+                if mk:
+                    pick = mk[0]["slug"]
+                    break
+                if name.startswith("markets") and i.get("slug"):
+                    pick = i["slug"]
+                    break
+    if pick:
+        for name, fn in (("market", lambda: c.markets.retrieve_by_slug(pick)), ("book", lambda: c.markets.book(pick)),
+                         ("bbo", lambda: c.markets.bbo(pick))):
+            try:
+                r = to_plain(await asyncio.to_thread(fn))
+                print(f"FAVPROBE {name} {pick}: {json.dumps(_slim(r), default=str)[:2500]}", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"FAVPROBE {name} {pick}: error {describe_exc(e)[:200]}", flush=True)
+
+
 def us_audit() -> List[str]:
     """READ-ONLY look at the owner's Polymarket US account and the SDK itself: which order intents / time-in-force
     values exist and how they're documented, plus recent orders, fills, activities and positions. Written to the
@@ -3814,7 +3872,7 @@ async def lifespan(_app: FastAPI):
     tasks = [asyncio.create_task(f()) for f in
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
               lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task, us_lab_task, us_check_task,
-              us_result_task, hires_task, fast_task)]
+              us_result_task, hires_task, fast_task, fav_probe_task)]
     try:
         yield
     finally:
