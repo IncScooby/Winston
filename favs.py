@@ -158,6 +158,8 @@ class Favs:
         for o in self.orders:
             if o["slug"] != slug or o["status"] != "resting":
                 continue
+            if now >= o["start"] - self.cfg["cancel_at"] * 60:
+                continue  # too close to the start (or past it): never filled, tick() cancels it
             sb, sa = side_book(o["side"], bid, ask)
             how = None
             if sa is not None and sa <= o["px"] + 1e-9:
@@ -193,6 +195,12 @@ class Favs:
             self.dirty = True
             self.note(f"{len(out)} order(s) not filled before the start: cancelled", now)
         return out
+
+    def cancel(self, o: Dict[str, Any], why: str, now: float) -> None:
+        """Cancel a waiting order early (its game went live before its listed start, or left the pregame list)."""
+        if o["status"] == "resting":
+            o.update(status="missed", closed=int(now), why=why)
+            self.note(f"Cancelled {o['name']} ({o['title']}): {why}", now)
 
     def to_settle(self, now: float) -> List[str]:
         """Markets whose result we still need (any order on them, filled or not, once the game should be over)."""

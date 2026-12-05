@@ -3028,9 +3028,11 @@ def _jline(o: Any, n: int = 1800) -> str:
 FAV_FILE = DATA_DIR / "favorites.json"
 FAV_AHEAD_H = float(os.environ.get("FAV_AHEAD_HOURS", "36"))  # look at games starting within this many hours
 FAV_SCAN_SEC = float(os.environ.get("FAV_SCAN_SEC", "180"))
-FAV_VER = 2  # 2: one order per game (the first run placed several on some games): starts a fresh count once
+FAV_VER = 3  # 2: one order per game. 3: orders cancelled as soon as their game is live (fills clustered right after
+#              tip-off times on the first evening, so games could start before their listed time): fresh count once
 FAV_WS_CHUNK = 40  # markets per stream subscription (the exchange allows about 10 subscriptions per connection)
 FAV: Dict[str, Any] = {"eng": None, "enabled": True, "books": {}, "watch": set(), "scan_t": 0.0, "scan": {},
+                       "listed": set(), "live": set(),
                        "settle_t": {}, "ws_alive": 0.0, "saved": 0.0, "ws_subs": set(), "ws_full": False}
 
 
@@ -3042,7 +3044,8 @@ def fav_load() -> None:
         if int(d.get("ver") or 1) >= FAV_VER:
             eng.load(d.get("engine") or {})
         else:
-            eng.note("Updated: one order per game. Started a fresh count.")
+            FAV_FILE.with_name(f"favorites.v{int(d.get('ver') or 1)}.json").write_text(json.dumps(d))  # kept for reference
+            eng.note("Updated: orders are cancelled as soon as their game goes live. Started a fresh count.")
     except FileNotFoundError:
         pass
     except Exception as e:  # noqa: BLE001
@@ -3075,9 +3078,10 @@ def fav_market(ev: Dict[str, Any], m: Any) -> Optional[Dict[str, Any]]:
         return None
     if m.get("status") and "OPEN" not in str(m.get("status")).upper():
         return None
-    if ev.get("live") is True or str(ev.get("period") or "NS").upper() not in ("NS", "NONE", ""):
+    if fav_live(ev, time.time()):
         return None
-    start = _ts(m.get("gameStartTime")) or _ts(ev.get("startTime")) or _ts(ev.get("startDate"))
+    starts = [t for t in (_ts(m.get("gameStartTime")), _ts(ev.get("startTime")), _ts(ev.get("liveStartTime"))) if t]
+    start = min(starts) if starts else _ts(ev.get("startDate"))  # the earliest listed start, to be safe
     names: Dict[str, str] = {}
     for sd in m.get("marketSides") or []:
         if not isinstance(sd, dict):
@@ -3099,9 +3103,18 @@ def fav_market(ev: Dict[str, Any], m: Any) -> Optional[Dict[str, Any]]:
             "bid": _quote(m.get("bestBidQuote")), "ask": _quote(m.get("bestAskQuote"))}
 
 
+def fav_live(ev: Dict[str, Any], now: float) -> bool:
+    """Has this game started, whatever its listed start time says?"""
+    ls = _ts(ev.get("liveStartTime"))
+    return ev.get("live") is True or str(ev.get("period") or "NS").upper() not in ("NS", "NONE", "") or \
+        bool(ls and ls <= now)
+
+
 def fav_scan(now: float) -> List[Dict[str, Any]]:
-    """Every pregame market of every game starting in the next FAV_AHEAD_H hours, with its best bid / ask."""
+    """Every pregame market of every game starting in the next FAV_AHEAD_H hours, with its best bid / ask.
+    Also notes every market listed (FAV["listed"]) and those whose game is already live (FAV["live"])."""
     c, out, seen, pages, first_ids = market_client(), [], set(), 0, set()
+    listed, live = set(), set()
     off, info = 0, Counter()
     while pages < 25:
         r = to_plain(c.events.list({"startTimeMin": _iso(now), "startTimeMax": _iso(now + FAV_AHEAD_H * 3600),
@@ -3116,7 +3129,14 @@ def fav_scan(now: float) -> List[Dict[str, Any]]:
                 continue
             seen.add(ev.get("id"))
             info["events"] += 1
+            is_live = fav_live(ev, now)
+            info["live"] += is_live
             for m in ev.get("markets") or []:
+                sl = m.get("slug") if isinstance(m, dict) else None
+                if sl:
+                    listed.add(sl)
+                    if is_live:
+                        live.add(sl)
                 x = fav_market(ev, m)
                 if x:
                     out.append(x)
@@ -3126,6 +3146,7 @@ def fav_scan(now: float) -> List[Dict[str, Any]]:
             break
         off += len(evs)
     FAV["scan"] = {"t": int(now), "pages": pages, **info}
+    FAV["listed"], FAV["live"] = listed, live
     return out
 
 
@@ -3147,7 +3168,8 @@ def fav_on_md(d: Any) -> None:
     FAV["books"][slug] = {"bid": bid, "ask": ask, "ts": time.time()}
     for o in FAV["eng"].on_book(slug, bid, ask, time.time(), _quote(stats.get("lastTradePx")),
                                 _num(stats.get("sharesTraded"))):
-        print(f"FAV filled {o['name']} at {o['px']} ({o['title']}, {o.get('fill_how')})", flush=True)
+        print(f"FAV filled {o['name']} at {o['px']} ({o['title']}, {o.get('fill_how')}, "
+              f"{(o['start'] - time.time()) / 60:.0f} min before the start)", flush=True)
 
 
 async def fav_ws_task() -> None:
@@ -3242,12 +3264,24 @@ async def fav_task() -> None:
                 mk.sort(key=lambda m: (str(m.get("event")), 0 if re.search(r"moneyline|winner", m["kind"], re.I) else 1))
                 now = time.time()
                 placed = 0
+                for o in eng.waiting():  # orders only wait while their game is still listed as not started
+                    if o["slug"] in FAV["live"]:
+                        eng.cancel(o, "game went live before its listed start", now)
+                        print(f"FAV cancelled {o['name']} ({o['title']}): live already", flush=True)
+                    elif o["slug"] not in FAV["listed"]:
+                        o["unseen"] = o.get("unseen", 0) + 1
+                        if o["unseen"] >= 2:
+                            eng.cancel(o, "left the list of games not started yet", now)
+                            print(f"FAV cancelled {o['name']} ({o['title']}): not listed as upcoming", flush=True)
+                    else:
+                        o["unseen"] = 0
                 for m in mk:
                     slug, b = m["slug"], FAV["books"].get(m["slug"])
                     if eng.has_order(slug):  # the stream is quiet for it: the listing's prices stand in
                         if not b or now - b["ts"] > 90:
                             for o in eng.on_book(slug, m["bid"], m["ask"], now):
-                                print(f"FAV filled {o['name']} at {o['px']} ({o['title']}, from the listing)", flush=True)
+                                print(f"FAV filled {o['name']} at {o['px']} ({o['title']}, from the listing, "
+                                      f"{(o['start'] - now) / 60:.0f} min before the start)", flush=True)
                         continue
                     if FAV["enabled"] and eng.consider(m, m["bid"], m["ask"], now):
                         placed += 1
