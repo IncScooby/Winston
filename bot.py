@@ -41,7 +41,7 @@ from collections import Counter, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import requests
@@ -2707,22 +2707,44 @@ COMMUNITY_FILE = DATA_DIR / "community_report.json"
 COMMUNITY_EVENTS = DATA_DIR / "community_events.jsonl"
 
 
-async def run_lab_process(*extra: str, quiet: bool = False) -> int:
-    """lab.py in its own low-priority process. quiet=True (someone else's fix test) keeps its lines out of the
-    server log unless it fails."""
-    cmd = [sys.executable, str(BASE_DIR / "lab.py"), str(DATA_DIR), *extra]
-    if shutil.which("nice"):
-        cmd = ["nice", "-n", "15"] + cmd
-    proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(BASE_DIR), stdout=asyncio.subprocess.PIPE,
-                                                stderr=asyncio.subprocess.STDOUT)
-    assert proc.stdout is not None
-    tail: deque = deque(maxlen=6)
-    async for raw in proc.stdout:
-        line = raw.decode(errors="replace").rstrip()[:900]
-        tail.append(line)
-        if not quiet:
-            print(line, flush=True)
-    rc = await proc.wait()
+LAB_PROC_LOCK = asyncio.Lock()  # one lab.py process at a time: two at once ran the server out of memory (exit -9)
+
+
+def lab_rc_note(rc: int) -> str:
+    """What a lab process's exit code means ('' when it finished normally)."""
+    if rc == 0:
+        return ""
+    if rc in (-9, 137):
+        return ": the server ran out of memory. It runs again on its own later"
+    return f" (error {rc})"
+
+
+def lab_done_status(rc: int) -> str:
+    when = datetime.now(TZ).strftime('%b %d %H:%M')
+    return f"stopped {when}{lab_rc_note(rc)}" if rc in (-9, 137) else f"finished {when}{lab_rc_note(rc)}"
+
+
+async def run_lab_process(*extra: str, quiet: bool = False, on_start: Optional[Callable[[], None]] = None) -> int:
+    """lab.py in its own low-priority process, one at a time (a second one waits its turn). on_start runs when this
+    one's turn comes. quiet=True (someone else's fix test) keeps its lines out of the server log unless it fails."""
+    async with LAB_PROC_LOCK:
+        if on_start:
+            on_start()
+        cmd = [sys.executable, str(BASE_DIR / "lab.py"), str(DATA_DIR), *extra]
+        if shutil.which("nice"):
+            cmd = ["nice", "-n", "15"] + cmd
+        proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(BASE_DIR), stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.STDOUT)
+        assert proc.stdout is not None
+        tail: deque = deque(maxlen=6)
+        async for raw in proc.stdout:
+            line = raw.decode(errors="replace").rstrip()[:900]
+            tail.append(line)
+            if not quiet:
+                print(line, flush=True)
+        rc = await proc.wait()
+    if rc != 0:
+        print(f"LAB process {' '.join(extra) or '(main)'} exited with {rc}{lab_rc_note(rc)}", flush=True)
     if quiet and rc != 0:
         for line in tail:
             print("FIX error: " + line, flush=True)
@@ -2740,8 +2762,7 @@ async def run_community() -> None:
                 async with as_user(uid):
                     save_state()
         rc = await run_lab_process("--community")
-        st["community_status"] = (f"finished {datetime.now(TZ).strftime('%b %d %H:%M')}"
-                                  + ("" if rc == 0 else f" (error {rc})"))
+        st["community_status"] = lab_done_status(rc)
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001
@@ -2754,18 +2775,16 @@ async def run_lab() -> None:
     """Runs lab.py in its own low-priority process: trade analytics + replays of the recorded market."""
     if st["lab_running"]:
         return
-    st["lab_running"], st["lab_status"] = True, "running"
+    st["lab_running"] = True
+    st["lab_status"] = "waiting for the US lab to finish first" if LAB_PROC_LOCK.locked() else "running"
     try:
-        for _ in range(60):  # let a running "test a fix" finish first (two replays at once could run out of memory)
-            if not FIX["running"]:
-                break
-            await asyncio.sleep(5)
         DATA_DIR.mkdir(parents=True, exist_ok=True)
+
         async with as_user(OWNER):  # the lab studies the owner's Winston
             inp = {"config": {**cfg, "live_trading": False}, "presets": PRESET_LIST + st["my_presets"]}
         (DATA_DIR / "lab_input.json").write_text(json.dumps(inp, default=str))
-        rc = await run_lab_process()
-        st["lab_status"] = f"finished {datetime.now(TZ).strftime('%b %d %H:%M')}" + ("" if rc == 0 else f" (error {rc})")
+        rc = await run_lab_process(on_start=lambda: st.__setitem__("lab_status", "running"))
+        st["lab_status"] = lab_done_status(rc)
         log_shared(f"Lab report {st['lab_status']}.")
         if ACC.users():
             await run_community()
@@ -3825,7 +3844,7 @@ async def fast_task() -> None:
     """The speed test once an hour (first after 40 minutes of 10-per-second data); its USFAST lines go to the log."""
     await asyncio.sleep(float(os.environ.get("FAST_START_DELAY_SEC", "2400")))
     while True:
-        if POLY_SDK and os.environ.get("POLYMARKET_KEY_ID") and HIRES_FILE.exists():
+        if POLY_SDK and os.environ.get("POLYMARKET_KEY_ID") and HIRES_FILE.exists() and not LAB_PROC_LOCK.locked():
             try:
                 await run_lab_process("--fast")
             except Exception as e:  # noqa: BLE001
@@ -4060,16 +4079,21 @@ def usp_view() -> Dict[str, Any]:
 
 
 async def run_us_lab() -> None:
-    if USLAB["running"] or st["lab_running"] or FIX["running"]:
+    """The US lab, after any other lab run that is going (one lab process at a time)."""
+    if USLAB["running"]:
         return
-    USLAB["running"], USLAB["status"] = True, "running"
+    USLAB["running"] = True
+    USLAB["status"] = "waiting for the paper lab to finish first" if LAB_PROC_LOCK.locked() else "running"
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         async with as_user(OWNER):
             inp = {"config": {**cfg, "live_trading": False}, "presets": PRESET_LIST + st["my_presets"]}
-        (DATA_DIR / "lab_input.json").write_text(json.dumps(inp, default=str))
-        rc = await run_lab_process("--us")
-        USLAB["status"] = f"finished {datetime.now(TZ).strftime('%b %d %H:%M')}" + ("" if rc == 0 else f" (error {rc})")
+
+        def go() -> None:  # its turn: the paper lab may have written its own input meanwhile
+            (DATA_DIR / "lab_input.json").write_text(json.dumps(inp, default=str))
+            USLAB["status"] = "running"
+        rc = await run_lab_process("--us", on_start=go)
+        USLAB["status"] = lab_done_status(rc)
     except Exception as e:  # noqa: BLE001
         USLAB["status"] = f"failed: {e}"
     finally:
@@ -4081,9 +4105,7 @@ async def us_lab_task() -> None:
     await asyncio.sleep(float(os.environ.get("USLAB_START_DELAY_SEC", "60")))
     while True:
         if POLY_SDK and os.environ.get("POLYMARKET_KEY_ID"):
-            while USLAB["running"] or st["lab_running"] or FIX["running"]:
-                await asyncio.sleep(60)  # another lab is busy: wait for it rather than skip 3 hours
-            await run_us_lab()
+            await run_us_lab()  # waits its turn if another lab is running
         await asyncio.sleep(3 * 3600)
 
 
@@ -4670,9 +4692,11 @@ async def lab_report(x_admin_token: str = Header(default="")):
 async def lab_run(x_admin_token: str = Header(default="")):
     require_auth(x_admin_token)
     if st["lab_running"]:
-        return {"status": "already running"}
+        return {"status": "already running", "note": "The lab is already " + ("waiting its turn." if "waiting" in
+                                                                             st["lab_status"] else "running.")}
+    queued = LAB_PROC_LOCK.locked()
     asyncio.create_task(run_lab())
-    return {"status": "started"}
+    return {"status": "queued" if queued else "started"}
 
 
 @app.get("/why")
@@ -4864,10 +4888,13 @@ async def favs_settings(body: FavSettings, x_admin_token: str = Header(default="
 @app.post("/us/lab/run")
 async def us_lab_run(x_admin_token: str = Header(default="")):
     require_auth(x_admin_token)
-    if USLAB["running"] or st["lab_running"] or FIX["running"]:
-        return {"status": "busy", "note": "A lab run is already going. Try again in a few minutes."}
+    if USLAB["running"]:
+        return {"status": "busy", "note": "The US lab is already " + ("waiting its turn." if "waiting" in USLAB["status"]
+                                                                       else "running.")}
+    queued = LAB_PROC_LOCK.locked()
     asyncio.create_task(run_us_lab())
-    return {"status": "started"}
+    return {"status": "queued" if queued else "started",
+            "note": "The paper lab is running. The US lab starts by itself as soon as it finishes." if queued else ""}
 
 
 @app.post("/cashout")

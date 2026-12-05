@@ -759,7 +759,7 @@ function labTable(title,rows,cols){if(!rows||!Object.keys(rows).length)return"";
 const LC=[["Trades",v=>v.n],["Win",v=>v.win_rate+"%"],["P&L",v=>v.pnl,1,usd],["ROI",v=>v.roi_pct,1,x=>(x>=0?"+":"")+x+"%"],["Avg win",v=>v.avg_win,0,usd],["Avg loss",v=>v.avg_loss,0,usd]];
 const RCOL=[["Trades",v=>v.all.n],["Win",v=>v.all.win_rate+"% / "+v.all.breakeven_wr+"%"],["P&L",v=>v.all.pnl,1,usd],["Older half",v=>v["older half"].pnl,1,usd],["Newer half",v=>v["newer half"].pnl,1,usd],["Last 3h",v=>(v["last 3 hours"]||{pnl:0}).pnl,1,usd],["Worst dip",v=>"-$"+v.all.max_dd.toFixed(0)]];
 async function showLab(){const o=$("labOut");o.hidden=false;o.innerHTML='<p class="hint">Loading the lab report...</p>';
- try{const r=await api("/lab"),R=r.report;let h=`<div class="row"><b>Lab report</b><span class="hint">${esc(r.running?"Running now, this takes a few minutes":"Status: "+r.status)}</span><button class="btn" id="labRun">Run again</button></div>`;
+ try{const r=await api("/lab"),R=r.report;let h=`<div class="row"><b>Lab report</b><span class="hint">${esc(r.running?(/waiting/.test(r.status)?"Waiting for the US lab to finish, then it starts by itself.":"Running now. This takes about half an hour."):"Status: "+r.status)}</span><button class="btn" id="labRun"${r.running?" disabled":""}>Run again</button></div>`;
   if(!R){o.innerHTML=h+'<p class="hint">No report yet. The lab runs by itself about 2 minutes after each update and then twice a day.</p>'}
   else{const p=(R.trades||{}).paper;h+=`<p class="hint">Made ${new Date(R.generated*1000).toLocaleString()}. Replays use ${R.data.rounds} recorded rounds.</p>`;
    if(p){h+=labTable("Your paper trades",{"All trades":p.all,"Last 50":p["last 50"]},LC)+labTable("By how the trade ended",p["exit reason"],LC)+labTable("By entry price",p["entry price"],LC)+labTable("By second of the round you entered",p["entry second"],LC)}
@@ -771,13 +771,13 @@ async function showLab(){const o=$("labOut");o.hidden=false;o.innerHTML='<p clas
     const sg=bt.suggestion;delete main.suggestion;
     if(sg){const lab=k=>((SC&&SC.schema||[]).find(c=>c.key===k)||{}).label||k,cur=S&&S.config||{};
      h+=`<div class="sug"><h4>Lab suggestion</h4><p class="hint">${esc(sg.labels.join(" + "))}. Replayed P&L ${usd(sg.result.all.pnl)} vs ${usd(sg.current.all.pnl)} with your current settings (older half ${usd(sg.result["older half"].pnl)}, newer half ${usd(sg.result["newer half"].pnl)}).</p><ul>${Object.entries(sg.change).map(([k,v])=>`<li>${esc(lab(k))}: ${esc(String(cur[k]))} → <b>${esc(String(v))}</b></li>`).join("")}</ul><button class="btn" id="sugApply">Apply these settings</button><p class="hint">${esc(sg.note)}</p></div>`}
-    else h+='<p class="hint">Lab suggestion: none yet. No change beat your current settings in both halves of the data.</p>';
+    else h+='<p class="hint"><b>No new settings this time.</b> Nothing the lab tried beat your current settings in both the older and the newer half of the recorded rounds, so your current settings are already its best pick. It checks again on every run.</p>';
     h+=labTable("Replay of the recorded market (win shows actual / needed to break even)",main,RCOL)+labTable("One change at a time to your current settings (highlighted = better in both halves)",vs,RCOL)}
    h+=`<p class="hint">${esc(R.limits||"")}</p>`;o.innerHTML=h}
   const sa=$("sugApply");if(sa)sa.onclick=async()=>{const sg=R.backtest.suggestion;
    if(S.config.live_trading&&!confirm("LIVE mode is on. Apply the lab's settings?"))return;
    try{const rr=await post("/config",sg.change);CV=Math.max(CV,rr.config_version||0);built=false;toast("Lab settings applied");tick()}catch(e){toast(e.message,true)}};
-  $("labRun").onclick=async()=>{try{await post("/lab/run");toast("Lab started. Check back in a few minutes.")}catch(e){toast(e.message,true)}}}
+  $("labRun").onclick=async()=>{try{const x=await post("/lab/run");toast(x.status==="started"?"Lab started. Results in about half an hour.":x.status==="queued"?"Queued: it starts by itself when the US lab finishes.":(x.note||"Already running."))}catch(e){toast(e.message,true)}}}
  catch(e){o.innerHTML='<p class="hint">Could not load the lab report: '+esc(e.message)+'</p>'}}
 $("labBtn").onclick=showLab;
 $("dlData").onclick=async()=>{try{const r=await fetch(API+"/export",{headers:{"X-Admin-Token":TOKEN}});if(!r.ok)throw new Error("Export failed ("+r.status+")");const u=URL.createObjectURL(await r.blob()),a=document.createElement("a");a.href=u;a.download="winston-data.zip";a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);toast("Downloaded winston-data.zip")}catch(e){toast(e.message,true)}};
@@ -1082,7 +1082,7 @@ function usRender(d){US=d;const n=d.now||{},A=d.all||{},T=d.today||{},X=d.stats|
  $("usBody").innerHTML=R.map(x=>`<div><span class="a"><span class="side ${x.side}">${x.side}</span>${cents(x.entry)} → ${cents(x.exit)}, ${esc(x.reason)}</span><b class="r ${cls(x.pnl)}">${usd(x.pnl)}</b><small>${hm(x.closed_at)}. ${how(x)}. ${x.fee>0?plain(x.fee)+" fees":"No fees"}.</small></div>`).join("");
  const k=(d.lab&&d.lab.generated)+"|"+d.lab_running+"|"+d.lab_status;if(k!==USLABK){USLABK=k;usLab(d)}}
 function usLab(d){const L=d.lab,o=$("usLab");
- let h=`<div class="row sp"><span class="hint">${esc(d.lab_running?"Running now, about a minute.":"Status: "+d.lab_status)}</span><button class="btn" id="usLabRun"${d.lab_running?" disabled":""}>Run the US lab now</button></div>`;
+ let h=`<div class="row sp"><span class="hint">${esc(d.lab_running?(/waiting/.test(d.lab_status)?"Waiting for the paper lab to finish, then it starts by itself.":"Running now, about 10 minutes."):"Status: "+d.lab_status)}</span><button class="btn" id="usLabRun"${d.lab_running?" disabled":""}>Run the US lab now</button></div>`;
  if(!L||!L.tests||!L.tests.length){o.innerHTML=h+`<p class="hint">${esc(L&&L.note||"No report yet. Every 3 hours the US lab replays the recorded rounds on Polymarket US's real order book, trying each way of trading below. The first run is a minute after an update.")}</p>`;usLabBind();return}
  h+=`<p class="hint">Made ${esc(new Date(L.generated*1000).toLocaleString())}. ${L.rounds} rounds (${L.hours} hours) with Polymarket US prices.${L.real?` Main Winston traded ${L.real.n} times in them for ${usd(L.real.pnl)} (paper).`:""}</p>`;
  const B=L.best,bt=B&&L.tests.find(x=>x.label===B.label);
@@ -1095,7 +1095,7 @@ function usLab(d){const L=d.lab,o=$("usLab");
  h+=`<h4>Each way of trading, replayed with Polymarket US's prices and fees (the check first, then most profit first)</h4><div class="usl">`+[...L.tests].sort((a,b)=>(b.check?1:0)-(a.check?1:0)||b.pnl-a.pnl).map(v=>`<div class="${B&&v.label===B.label?"hi":v.check?"chk":""}"><span class="a">${esc(v.label)}</span><b class="r ${cls(v.pnl)}">${usd(v.pnl)}</b><small>${v.n} trades, ${v.win_rate}% won, ${plain(v.fees)} fees. Older half ${usd(v.older.pnl)}, newer half ${usd(v.newer.pnl)}.${fl(v)}${v.at_api!=null?` At the API fee rate ${usd(v.at_api)}, with the API rebate ${usd(v.at_api_rebate)}.`:""}${v.breakeven_fee&&!v.check?` Breaks even at fee rate ${v.breakeven_fee}.`:""}</small></div>`).join("")+`</div>`;
  o.innerHTML=h+`<p class="hint">${esc(L.note||"")}</p>`;usLabBind()}
 function usLabBind(){const r=$("usLabRun");
- if(r)r.onclick=async()=>{r.disabled=true;try{const x=await post("/us/lab/run");toast(x.status==="started"?"US lab started. Results in about a minute.":(x.note||"Already running."));USLABK="";usLoad()}catch(e){toast(e.message,true);r.disabled=false}};
+ if(r)r.onclick=async()=>{r.disabled=true;try{const x=await post("/us/lab/run");toast(x.status==="started"?"US lab started. Results in about 10 minutes.":(x.note||"Already running."));USLABK="";usLoad()}catch(e){toast(e.message,true);r.disabled=false}};
  const u=$("usUseBest");if(u)u.onclick=async()=>{if(!confirm("Switch the US paper account to the lab's best way of trading and start a fresh count?"))return;
   try{const d=await post("/us/settings",{use_lab_best:true,reset:true});usFill(d);usRender(d);toast("Testing the lab's best on the US paper account")}catch(e){toast(e.message,true)}}}
 async function usLoad(force){if(!(ME&&ME.role==="owner"))return;const n=++USN;
