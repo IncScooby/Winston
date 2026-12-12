@@ -129,6 +129,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "max_stake_pct_balance": 25.0,
     # modes
     "signal_source": "smart",
+    "engine": "winston",  # "hold": hold to the end on Polymarket US prices and fees (paper and live)
     "winston_veto": True, "live_trading": False, "paused": False,
 }
 RANGES = {  # kept wide so the dashboard sliders are never silently clamped
@@ -315,9 +316,9 @@ EASY_HELP = {
 # Simple view shows only these sliders (presets still set everything).
 SIMPLE_KEYS = ["stake_usd", "take_profit", "stop_loss", "max_trades_per_window"]
 # Controlled by dedicated buttons in the header / controls tab, so not in the slider list.
-INTERNAL_KEYS = {"live_trading", "paused", "signal_source", "winston_veto"}
+INTERNAL_KEYS = {"live_trading", "paused", "signal_source", "winston_veto", "engine"}
 STAKE_KEYS = {"stake_usd", "fee_pct", "max_daily_loss", "max_live_stake", "max_stake_pct_balance"}
-PRESET_KEYS = [c[0] for c in CONTROLS if c[0] not in STAKE_KEYS]
+PRESET_KEYS = [c[0] for c in CONTROLS if c[0] not in STAKE_KEYS] + ["engine"]  # presets pick the engine too
 SCHEMA_JSON = [{"key": k, "group": g, "label": lb, "kind": kd, "min": lo, "max": hi, "step": stp, "fmt": f, "help": h,
                 "easy": EASY_HELP.get(k, ""), "simple": k in SIMPLE_KEYS}
                for (k, g, lb, kd, lo, hi, stp, f, h) in CONTROLS]
@@ -331,6 +332,11 @@ def _preset(**over: Any) -> Dict[str, Any]:
 
 # Every preset sets EVERY preset key, so applying one visibly moves every slider.
 PRESET_LIST = [
+    {"id": "hold", "label": "Hold to the end", "emoji": "", "blurb": "Recommended for Polymarket US. One buy a round "
+     "(60-240s) when the model beats the US price by 7+ pts after fees; held to the end, sold early only if the model "
+     "drops under 25%. The only setup that made money after US fees in the US lab.",
+     "values": _preset(engine="hold", entry_min_sec=60, entry_max_sec=240, max_trades_per_window=1, min_edge=0.07,
+                       min_entry_price=0.30, max_entry_price=0.90, allow_reentry_after_loss=False, allow_flip=False)},
     {"id": "default", "label": "Early scalp", "emoji": "⚖️", "blurb": "Recommended. Enters in the first 75s on quality setups. Up to 2 trades.",
      "values": _preset()},
     {"id": "mine", "label": "My settings", "emoji": "", "blurb": "Lukas's own settings (from his Nov 28 screenshot): enters from second 0, one trade per round, +6c quick sell, tight stop, never rides to 95-99%.",
@@ -729,6 +735,10 @@ def clean_value(key: str, value: Any) -> Any:
         lo, hi = RANGES[key]
         v = min(hi, max(lo, float(value)))
         return int(round(v)) if key in INT_KEYS else v
+    if key == "engine":
+        if value not in ("winston", "hold"):
+            raise ValueError("engine must be 'winston' or 'hold'")
+        return value
     if key == "signal_source":
         if value not in ("smart", "terrycalls", "momentum"):
             raise ValueError("signal_source must be 'smart', 'terrycalls' or 'momentum'")
@@ -2323,6 +2333,25 @@ HOLD: Dict[str, Any] = {"enabled": os.environ.get("LIVE_ENGINE", "hold") != "win
 HOLD_RUN: Dict[str, Dict[str, Any]] = {}  # per account: this round's decision state (not saved)
 
 
+def hold_preset_once() -> None:
+    """Dec 11: the owner asked for the hold-to-the-end preset to be set for him, once (later changes are his)."""
+    mark = DATA_DIR / "hold_preset_v1.done"
+    if mark.exists():
+        return
+    vals = next(p["values"] for p in PRESET_LIST if p["id"] == "hold")
+    for k, v in vals.items():
+        try:
+            set_cfg(k, v)
+        except Exception:  # noqa: BLE001
+            pass
+    save_state()
+    try:
+        mark.write_text(str(int(time.time())))
+    except Exception:  # noqa: BLE001
+        pass
+    add_log("Settings switched to the 'Hold to the end' preset (one time, as asked). Live stays OFF until you turn it on.")
+
+
 def hold_load() -> None:
     try:
         d = json.loads(HOLD_FILE.read_text())
@@ -2344,8 +2373,8 @@ def hold_save() -> None:
         print(f"US hold: could not save ({e})", flush=True)
 
 
-def hold_record(trades: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    rows = [t for t in (st["trades"] if trades is None else trades) if t.get("engine") == "hold" and t.get("mode") == "live"]
+def hold_record(trades: Optional[List[Dict[str, Any]]] = None, mode: str = "live") -> Dict[str, Any]:
+    rows = [t for t in (st["trades"] if trades is None else trades) if t.get("engine") == "hold" and t.get("mode") == mode]
     return {"n": len(rows), "pnl": round(sum(t["pnl"] for t in rows), 2), "wins": sum(t["pnl"] > 0 for t in rows),
             "fees": round(sum(t.get("fee") or 0 for t in rows), 2)}
 
@@ -2387,12 +2416,13 @@ async def hold_consider(elapsed: float, ws: int) -> None:
     t = int(elapsed)
     if R["done"] or R["run"][2] == t:
         return
-    stake, cap_why = hold_stake()
+    live = cfg["live_trading"]
+    stake, cap_why = hold_stake() if live else (float(cfg["stake_usd"]), "")
 
     def skip(why: str) -> None:
         R["last"] = {"t": t, "ok": False, "why": why}
         R["run"] = (None, 0, t)
-        think(f"hold:{why[:24]}", f"Live (hold to the end): waiting. {why}.", "wait")
+        think(f"hold:{why[:24]}", f"{'Live' if cfg['live_trading'] else 'Paper'} (hold to the end): waiting. {why}.", "wait")
 
     if cfg["paused"]:
         return skip("paused")
@@ -2412,7 +2442,7 @@ async def hold_consider(elapsed: float, ws: int) -> None:
     R["last"] = d
     if not d["ok"]:
         R["run"] = (None, 0, t)
-        think(f"hold:{d['why'][:24]}", f"Live (hold to the end): waiting. {d['why']}.", "wait")
+        think(f"hold:{d['why'][:24]}", f"{'Live' if live else 'Paper'} (hold to the end): waiting. {d['why']}.", "wait")
         return
     side, n, _ = R["run"]
     n = n + 1 if side == d["side"] else 1
@@ -2420,6 +2450,8 @@ async def hold_consider(elapsed: float, ws: int) -> None:
     if n < c["confirm_sec"]:
         return
     bid = us_side_now(d["side"], "sell", ws)
+    if not live and d["px"] is not None:  # paper pays what the stake really costs through the US book
+        ask = {**ask, d["side"]: d["px"]}
     quote = {"up": ask["UP"] or 0.5, "down": ask["DOWN"] or 0.5, "up_ask": ask["UP"], "down_ask": ask["DOWN"],
              "up_bid": us_side_now("UP", "sell", ws), "down_bid": us_side_now("DOWN", "sell", ws),
              "source": "polymarket-us"}
@@ -2430,7 +2462,7 @@ async def hold_consider(elapsed: float, ws: int) -> None:
     except Exception as e:  # noqa: BLE001
         R["fails"] += 1
         R["done"] = R["fails"] >= 2  # don't hammer the exchange: two tries a round at most
-        add_log(f"[LIVE HOLD] entry failed ({R['fails']}/2): {e}")
+        add_log(f"[{'LIVE' if live else 'PAPER'} HOLD] entry failed ({R['fails']}/2): {e}")
         log_event("error", where="hold_entry", error=str(e))
         return
     R["done"] = True  # once a round, like the lab
@@ -2438,8 +2470,11 @@ async def hold_consider(elapsed: float, ws: int) -> None:
     if pos is not None:
         pos.update(engine="hold", hold_profile=c["profile"], hold_p=d["p"], hold_edge=d["edge"],
                    hold_px_model=d["px"], us_bid_at_entry=bid)
+        if pos["mode"] == "paper":  # Polymarket US's taker fee as a % of the stake: 0.11 x (1 - price)
+            pos["fee_pct"] = round(ushold.APP_FEE * (1 - pos["entry"]) * 100, 4)
+            pos.pop("us_entry", None)  # it already IS the US price: no separate shadow line
         save_state()
-        add_log(f"[LIVE HOLD] BUY {d['side']} x{pos['shares']:g} at {pos['entry']:.2f}: {d['why']}")
+        add_log(f"[{pos['mode'].upper()} HOLD] BUY {d['side']} x{pos['shares']:g} at {pos['entry']:.2f}: {d['why']}")
 
 
 async def hold_manage(elapsed: float, ws: int) -> None:
@@ -2453,10 +2488,13 @@ async def hold_manage(elapsed: float, ws: int) -> None:
     if ushold.should_stop(c, side, p) and elapsed < WINDOW - 3 and time.time() - st["close_fail_ts"] >= 3:
         bid = us_side_now(side, "sell", ws)
         ps = p if side == "UP" else 1 - p
-        await close_position(bid if bid is not None else pos["entry"], f"model turned against it ({ps * 100:.0f}%)")
+        px = bid if bid is not None else pos["entry"]
+        if pos["mode"] == "paper":  # selling early is a second taker order: add its fee
+            pos["fee_pct"] = round(pos["fee_pct"] + ushold.APP_FEE * px * (1 - px) / pos["entry"] * 100, 4)
+        await close_position(px, f"model turned against it ({ps * 100:.0f}%)")
         return
     ps = None if p is None else (p if side == "UP" else 1 - p)
-    think(f"hold{pos['id']}", f"Holding live {side} to the end (bought at {pc(pos['entry'])})"
+    think(f"hold{pos['id']}", f"Holding {pos['mode']} {side} to the end (bought at {pc(pos['entry'])})"
           + (f", model now {ps * 100:.0f}%" if ps is not None else "") + ".", "info")
 
 
@@ -2466,6 +2504,7 @@ def hold_view() -> Dict[str, Any]:
     return {"enabled": HOLD["enabled"], "settings": HOLD["v"], "profiles": ushold.PROFILES,
             "stake_setting": HOLD["stake"], "stake_now": stake, "stake_cap": cap_why,
             "live_on": cfg["live_trading"], "last": (HOLD_RUN.get(ACTIVE["uid"]) or {}).get("last"),
+            "engine": cfg["engine"], "paper_record": hold_record(mode="paper"),
             "record": hold_record(), "today": hold_record([t for t in st["trades"] if trade_date(t) == today]),
             "fee_k": {"gate": HOLD["v"]["fee_k"], "app": ushold.APP_FEE, "api": ushold.API_FEE}}
 
@@ -2534,7 +2573,7 @@ async def tick_user(q: Dict[str, Any], elapsed: float, move: float, ws: int) -> 
         await hold_manage(elapsed, ws)
     elif pos is not None:
         await manage_position(q, elapsed, move)
-    elif cfg["live_trading"] and HOLD["enabled"]:
+    elif (cfg["live_trading"] and HOLD["enabled"]) or cfg["engine"] == "hold":
         # real money never scalps: on Polymarket US every scalp pays the taker fee twice, and the US lab showed
         # every scalp variant losing to fees. Live entries come only from the hold-to-the-end engine.
         await hold_consider(elapsed, ws)
@@ -4313,6 +4352,7 @@ async def lifespan(_app: FastAPI):
     load_shared()
     usp_load()
     hold_load()
+    hold_preset_once()
     fav_load()
     for u in ACC.users():
         load_user(u["id"])
@@ -4859,11 +4899,29 @@ async def live_check(x_admin_token: str = Header(default="")):
 async def lab_report(x_admin_token: str = Header(default="")):
     """The latest lab report (trade analytics + market replays), or its status if none exists yet."""
     require_auth(x_admin_token)
+    err = None
     try:
         rep = json.loads(LAB_FILE.read_text())
-    except Exception:  # noqa: BLE001
+    except FileNotFoundError:
         rep = None
-    return {"status": st["lab_status"], "running": st["lab_running"], "report": rep}
+    except Exception as e:  # noqa: BLE001
+        rep, err = None, f"the saved report could not be read ({type(e).__name__}); the next run replaces it"
+    us = None
+    try:
+        u = json.loads(USLAB_FILE.read_text())
+        hold_tests = [{k: x.get(k) for k in ("label", "n", "pnl", "fees", "win_rate", "older", "newer", "breakeven_fee")}
+                      for x in u.get("tests") or [] if (x.get("v") or {}).get("decide") == "fair"]
+        worst = min((x for x in u.get("tests") or [] if not x.get("check")), key=lambda x: x.get("pnl", 0), default=None)
+        us = {"generated": u.get("generated"), "hours": u.get("hours"), "rounds": u.get("rounds"),
+              "best": (u.get("best") or {}).get("label"), "hold_tests": sorted(hold_tests, key=lambda x: -(x["pnl"] or 0)),
+              "worst": None if not worst else {"label": worst["label"], "pnl": worst.get("pnl"), "fees": worst.get("fees")},
+              "running": USLAB["running"], "status": USLAB["status"]}
+    except Exception:  # noqa: BLE001
+        pass
+    async with as_user(OWNER):
+        hv = {"engine": cfg["engine"], "paper": hold_record(mode="paper"), "live": hold_record()}
+    out = {"status": st["lab_status"], "running": st["lab_running"], "report": rep, "error": err, "us": us, "hold": hv}
+    return json.loads(json.dumps(out, default=str).replace("NaN", "null").replace("Infinity", "null"))
 
 
 @app.post("/lab/run")

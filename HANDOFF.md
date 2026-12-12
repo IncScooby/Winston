@@ -136,3 +136,8 @@ index.html:
 - US paper wiring: USPSettings now carries exit_on/exit_maker_*/early_stop/fair_* (they were silently dropped);
   POST /us/settings {use_lab_label: "<test label>"} applies any named lab test; replies include applied + saved_ok.
 - uslab: two new variants test capping the US price at 85c.
+- 2026-12-11 eve: cfg "engine" ("winston" | "hold", INTERNAL_KEYS, part of PRESET_KEYS). New first preset "Hold to the end"
+  (id hold): engine=hold + entry 60-240, 1 trade, edge .07, price .30-.90. With engine=hold the PAPER bot also runs
+  hold_consider (US prices through the book, US taker fee as fee_pct, US settlement). Applied once to the owner at boot
+  (marker /data/hold_preset_v1.done). /lab now also returns "us" (US lab hold tests) and "hold" (paper/live hold record);
+  the Lab report shows them first and no longer crashes on a partial report (R.data guard, malformed rows skipped, retry).
