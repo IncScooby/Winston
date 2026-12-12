@@ -333,9 +333,9 @@ def _preset(**over: Any) -> Dict[str, Any]:
 # Every preset sets EVERY preset key, so applying one visibly moves every slider.
 PRESET_LIST = [
     {"id": "hold", "label": "Hold to the end", "emoji": "", "blurb": "Recommended for Polymarket US. One buy a round "
-     "(60-240s) when the model beats the US price by 7+ pts after fees; held to the end, sold early only if the model "
-     "drops under 25%. The only setup that made money after US fees in the US lab.",
-     "values": _preset(engine="hold", entry_min_sec=60, entry_max_sec=240, max_trades_per_window=1, min_edge=0.07,
+     "(15-240s) when the model beats the US price by 7+ pts after fees. Sells at 93c, or on a 12 pt drop "
+     "or the model falling under 25%. The only setup that made money after US fees in the US lab.",
+     "values": _preset(engine="hold", entry_min_sec=15, entry_max_sec=240, max_trades_per_window=1, min_edge=0.07,
                        min_entry_price=0.30, max_entry_price=0.90, allow_reentry_after_loss=False, allow_flip=False)},
     {"id": "default", "label": "Early scalp", "emoji": "⚖️", "blurb": "Recommended. Enters in the first 75s on quality setups. Up to 2 trades.",
      "values": _preset()},
@@ -2485,6 +2485,13 @@ async def hold_manage(elapsed: float, ws: int) -> None:
     p = hold_model(ws, elapsed)
     c = {**HOLD["v"], "profile": pos.get("hold_profile", HOLD["v"]["profile"])}
     side = pos["side"]
+    bid_now = us_side_now(side, "sell", ws)
+    pex = ushold.price_exit(c, pos["entry"], bid_now, time.time() - pos.get("opened_at", 0))
+    if pex and elapsed < WINDOW - 3 and time.time() - st["close_fail_ts"] >= 3:
+        if pos["mode"] == "paper":  # selling early is a second taker order: add its fee
+            pos["fee_pct"] = round(pos["fee_pct"] + ushold.APP_FEE * bid_now * (1 - bid_now) / pos["entry"] * 100, 4)
+        await close_position(bid_now, pex)
+        return
     if ushold.should_stop(c, side, p) and elapsed < WINDOW - 3 and time.time() - st["close_fail_ts"] >= 3:
         bid = us_side_now(side, "sell", ws)
         ps = p if side == "UP" else 1 - p

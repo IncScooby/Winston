@@ -24,9 +24,9 @@ API_FEE = 0.0695    # API taker rate (Nov 25 schedule); a temporary API rebate m
 # The two setups that stayed net-positive in both halves of the US lab. "stop25" is the lab's current best.
 PROFILES: Dict[str, Dict[str, Any]] = {
     "stop25": {"label": "Hold to the end: 7+ pts, sell if the model drops under 25%",
-               "edge": 0.07, "from": 60, "to": 240, "stop": 0.25},
+               "edge": 0.07, "from": 15, "to": 240, "stop": 0.25},
     "edge4": {"label": "Hold to the end: model beats the US price by 4+ pts (60-240s)",
-              "edge": 0.04, "from": 60, "to": 240, "stop": 0.0},
+              "edge": 0.04, "from": 15, "to": 240, "stop": 0.0},
 }
 
 DEFAULTS: Dict[str, Any] = {
@@ -39,6 +39,10 @@ DEFAULTS: Dict[str, Any] = {
     "terry_min_conf": 60.0,
     "max_feed_age": 3.0,     # seconds: BTC price must be this fresh
     "max_book_age": 5.0,     # seconds: US order-book stream must be this fresh
+    # Dec 11: Lukas's exits. Selling at 93c costs only ~0.7 pt of fee, so cashing out beats riding to 100%.
+    "price_stop": 0.12,      # sell when the US bid is this many points under the entry (0 = off)
+    "take_at": 0.93,         # sell when the US bid reaches this (1 = ride to the end)
+    "stop_min_hold": 5,      # seconds held before the price stop can fire (skips the first-second wobble)
 }
 
 
@@ -115,6 +119,17 @@ def should_stop(c: Dict[str, Any], side: str, p: Optional[float]) -> bool:
     return ps < stop
 
 
+def price_exit(c: Dict[str, Any], entry: float, bid: Optional[float], held: float) -> Optional[str]:
+    """Price-based exits on the held side's US bid: take profit near the top, or a hard stop under the entry."""
+    if bid is None:
+        return None
+    if c.get("take_at", 1) < 1 and bid >= c["take_at"]:
+        return f"took profit at {bid * 100:.0f}c"
+    if c.get("price_stop", 0) > 0 and held >= c.get("stop_min_hold", 0) and bid <= entry - c["price_stop"]:
+        return f"stop loss ({(entry - bid) * 100:.0f} pts under entry)"
+    return None
+
+
 def clean(raw: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
     """Validated settings (unknown keys and out-of-range values are ignored)."""
     v = {**DEFAULTS, **base}
@@ -122,7 +137,8 @@ def clean(raw: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
         v["profile"] = raw["profile"]
     for k, lo, hi in (("fee_k", 0.0, 0.5), ("slip_buffer", 0.0, 0.10), ("min_ask", 0.05, 0.95),
                       ("max_ask", 0.05, 0.95), ("confirm_sec", 1, 10), ("terry_min_conf", 0.0, 100.0),
-                      ("max_feed_age", 1.0, 20.0), ("max_book_age", 1.0, 30.0)):
+                      ("max_feed_age", 1.0, 20.0), ("max_book_age", 1.0, 30.0),
+                      ("price_stop", 0.0, 0.5), ("take_at", 0.5, 1.0), ("stop_min_hold", 0, 60)):
         if isinstance(raw.get(k), (int, float)) and not isinstance(raw.get(k), bool):
             v[k] = max(lo, min(hi, float(raw[k])))
     if isinstance(raw.get("terry_veto"), bool):
