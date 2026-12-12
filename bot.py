@@ -2166,6 +2166,8 @@ async def on_new_window(ws: int, elapsed: float, btc: float) -> None:
     st["basis"] = 0.0
     cb0 = price_at(ws) if elapsed <= 3 else hist_price_at(ws)
     open_price, source, partial = (cb0 if cb0 is not None else btc), "live feed", (cb0 is None and elapsed > 3)
+    if est:  # Polymarket US sets its target from the 60s average before the open, not the spot price at it
+        open_price, source, partial = est, "US est (60s avg)", False
     st["window_open"], st["open_source"], st["partial"] = open_price, source, partial
     log_shared(f"New window {ws}: target {open_price:,.2f} ({source})" + (" - joined late, sitting out" if partial else ""))
     say("sys", f"w{ws}", f"New 5-minute window · target ${open_price:,.2f}", "sys")
@@ -2396,7 +2398,7 @@ FEED_MAX_BASIS_JUMP = float(os.environ.get("FEED_MAX_BASIS_JUMP", "15"))  # $ ch
 
 def feed_check() -> str:
     """Live money only trades when Coinbase agrees with the price Polymarket settles on. Returns why not, or ''."""
-    if st["open_source"] != "polymarket price-to-beat":
+    if st["open_source"] not in ("polymarket price-to-beat", US_SRC):
         return "Polymarket's own target for this round isn't in yet"
     b, hist = st["basis"], sorted(list(st["pm_basis"])[:-1])
     if abs(b) > FEED_MAX_BASIS:
@@ -2842,7 +2844,7 @@ def gamma_ptb(ev: Dict[str, Any]) -> Optional[float]:
 def adopt_pm_price_to_beat(ws: int, ptb: Optional[float]) -> None:
     """Polymarket's priceToBeat is THE target (it outranks Terry's copy). Basis = target minus Coinbase's average
     over the same 60 seconds the TWAP covers, so the chart and the gap maths sit on the market's own price."""
-    if not ptb or st["window_start"] != ws or st["open_source"] == "polymarket price-to-beat":
+    if not ptb or st["window_start"] != ws or st["open_source"] in ("polymarket price-to-beat", US_SRC):
         return
     pts = [p for t, p in st["history"] if ws - 60 <= t < ws]
     cb = (sum(pts) / len(pts)) if len(pts) >= 30 else hist_price_at(ws)
@@ -2857,6 +2859,108 @@ def adopt_pm_price_to_beat(ws: int, ptb: Optional[float]) -> None:
     st["open_source"], st["partial"] = "polymarket price-to-beat", False
     st["pm_basis"].append(ptb - cb)
     log_shared(f"Target {ptb:,.2f} from Polymarket; basis vs Coinbase {ptb - cb:+.2f}")
+
+
+US_SRC = "polymarket-us target"
+_US_PTB_KEY = re.compile(r"price.?to.?beat|strike|target|reference.?price|open.?price|start.?price|threshold|"
+                         r"settle.?price|benchmark|line", re.I)
+_MONEY = re.compile(r"\$\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{4,7}(?:\.\d+)?)")
+
+
+def us_find_ptb(obj: Any, ref: float) -> Tuple[Optional[float], str]:
+    """The round's target inside Polymarket US's event/market JSON. Any price-like field (or a $ amount in the text)
+    within 0.3% of BTC counts; a named field beats text."""
+    hits: List[Tuple[int, float, str]] = []
+
+    def num(v: Any) -> Optional[float]:
+        if isinstance(v, dict):
+            v = v.get("value", v.get("amount"))
+        try:
+            return float(str(v).replace("$", "").replace(",", "").strip())
+        except (TypeError, ValueError):
+            return None
+
+    def walk(o: Any, path: str, depth: int) -> None:
+        if depth > 6:
+            return
+        if isinstance(o, dict):
+            for k, v in o.items():
+                pth = f"{path}.{k}" if path else str(k)
+                if _US_PTB_KEY.search(str(k)):
+                    x = num(v)
+                    if x and abs(x - ref) / ref < 0.003:
+                        hits.append((0, x, pth))
+                        continue
+                if isinstance(v, str) and len(v) > 8:
+                    for m in _MONEY.finditer(v):
+                        x = num(m.group(1))
+                        if x and abs(x - ref) / ref < 0.003:
+                            hits.append((1, x, pth + " (text)"))
+                walk(v, pth, depth + 1)
+        elif isinstance(o, list):
+            for i, v in enumerate(o[:10]):
+                walk(v, f"{path}[{i}]", depth + 1)
+
+    walk(obj, "", 0)
+    if not hits:
+        return None, ""
+    hits.sort(key=lambda h: h[0])
+    return hits[0][1], hits[0][2]
+
+
+def adopt_us_ptb(ws: int, ptb: float, where: str) -> None:
+    """Polymarket US's own target is THE target for the market we trade (it outranks the main Polymarket's,
+    which settles on Chainlink, not BRTI). Basis = target minus Coinbase's 60s average, the same window US uses."""
+    if st["window_start"] != ws or st["open_source"] == US_SRC:
+        return
+    cb = us_start_est(ws) or hist_price_at(ws)
+    if cb is None or abs(ptb - cb) / cb * 100 > 0.15:
+        return
+    st["window_open"], st["basis"] = ptb, ptb - cb
+    st["open_source"], st["partial"] = US_SRC, False
+    st["pm_basis"].append(ptb - cb)
+    log_shared(f"Target {ptb:,.2f} from Polymarket US ({where}); basis vs Coinbase {ptb - cb:+.2f}")
+
+
+async def us_target_task() -> None:
+    """Reads this round's target from Polymarket US itself, every few seconds until found (max 25 tries a round).
+    Logs once per boot what the US JSON holds, so a missing field is easy to spot."""
+    tried: Dict[int, int] = {}
+    probed = False
+    while True:
+        w0 = st["window_start"]
+        await asyncio.sleep(1 if w0 and time.time() - w0 < 20 else 3)  # fast right after the open, then ease off
+        ws, ref = st["window_start"], st["btc"]
+        if not ws or not ref or st["open_source"] == US_SRC or tried.get(ws, 0) >= 40 or time.time() - ws > WINDOW - 10:
+            continue
+        tried = {k: v for k, v in tried.items() if k >= ws - WINDOW}
+        tried[ws] = tried.get(ws, 0) + 1
+        slug = us_event_slug(ws)
+        try:
+            def grab() -> Dict[str, Any]:
+                c = market_client()
+                out: Dict[str, Any] = {"event": to_plain(c.events.retrieve_by_slug(slug))}
+                try:
+                    out["market"] = to_plain(c.markets.retrieve_by_slug("cpc-" + slug))
+                except Exception:  # noqa: BLE001
+                    pass
+                return out
+            data = await asyncio.to_thread(grab)
+            ptb, where = us_find_ptb(data, ref)
+            if not probed:
+                probed = True
+                ev = data.get("event") or {}
+                ev = ev.get("event", ev) if isinstance(ev, dict) else {}
+                print(f"USPTB probe {slug}: found {ptb} at {where or '-'} | event keys {sorted(ev.keys())[:60]} | "
+                      f"eventMetadata {json.dumps(ev.get('eventMetadata'), default=str)[:400]}", flush=True)
+            if ptb:
+                adopt_us_ptb(ws, ptb, where)
+                st["evt"].set()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            if tried[ws] == 1:
+                print(f"USPTB {slug}: {str(e)[:160]}", flush=True)
 
 
 def fetch_gamma(slug: str) -> Dict[str, Any]:
@@ -4427,7 +4531,7 @@ async def lifespan(_app: FastAPI):
     tasks = [asyncio.create_task(f()) for f in
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
               lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task, us_lab_task, us_check_task,
-              us_result_task, hires_task, fast_task, fav_task, fav_ws_task)]
+              us_result_task, us_target_task, hires_task, fast_task, fav_task, fav_ws_task)]
     try:
         yield
     finally:
