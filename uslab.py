@@ -634,6 +634,9 @@ VARIANTS: List[tuple] = [
     ("Hold to the end: 7+ pts, early (20-150s)", {"decide": "fair", "fair_edge": 0.07, "fair_from": 20, "fair_to": 150}),
     ("Hold to the end: 7+ pts, sell if the model drops under 25%",
      {"decide": "fair", "fair_edge": 0.07, "fair_stop": 0.25}),
+    ("Hold to the end: 7+ pts, stop under 25%, US price 85c max",
+     {"decide": "fair", "fair_edge": 0.07, "fair_stop": 0.25, "fair_max": 0.85}),
+    ("Hold to the end: 4+ pts (60-240s), US price 85c max", {"decide": "fair", "fair_edge": 0.04, "fair_max": 0.85}),
     ("Decide on Polymarket US itself, instant", {"decide": "us"}),
     ("Decide on Polymarket US itself, resting sell, no quick exit", {"decide": "us", "tp": "maker", "cfg": NOQ}),
 ]

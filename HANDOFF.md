@@ -120,3 +120,19 @@ index.html:
 - Added discover_us_markets(): /live-check now (when the market is not found) lists what the US exchange actually has (markets.list/events.list/search, BTC matches, sample slugs).
 - Round 1: markets.list() takes no args, returned 20 NFL markets, no BTC. Client has search/series/events. Discovery v2 prints method signatures and tries search("bitcoin"), series.list, events.list.
 - NEXT: user taps "Check live setup" again, read `discovery`; if BTC 5m markets exist on US, set LIVE_SLUG_TEMPLATE / live_slug() to that format; if none, live trading via the US SDK cannot work for these markets (offer options). Live stays OFF by default.
+
+## Update 2026-12-11 (live = hold to the end) - read first
+- US lab (925 rounds, 77 h): every scalp / follow-Winston variant on Polymarket US lost $1k-$3.9k, almost all fees
+  (break-even fee rate ~0.01-0.04 vs the real 0.11). Only "Hold to the end" made money: 7+ pts with a 25% stop
+  +$591 (252 trades, both halves +), 4+ pts 60-240s +$488 (395 trades, both halves +).
+- NEW ushold.py: pure decision math (same model as uslab.USPaper.fair_p_up; tests/test_ushold.py checks 300/300
+  identical entry seconds). Edge = model p - walked-book price - 0.11*p*(1-p) - 0.01 buffer; Terry vetoes only when
+  he CALLED the other side at 60%+; feed/book freshness guards; one entry per round, max 2 order attempts.
+- bot.py: with live ON and HOLD enabled (default; env LIVE_ENGINE=winston turns it off) live entries come ONLY from
+  hold_consider (no live scalps). Positions tagged engine=hold skip scalp exits (hold_manage: profile stop only) and
+  settle on the US rule (usp_outcome). Live fee falls back to the US formula when the exchange doesn't report it.
+  Stake: HOLD["stake"] but capped at HOLD_MICRO_STAKE ($2) until HOLD_PROVE_TRADES (20) live hold trades are net +.
+  Settings in /data/us_hold.json; GET/POST /us/hold (owner). No dashboard controls added (UI unchanged by request).
+- US paper wiring: USPSettings now carries exit_on/exit_maker_*/early_stop/fair_* (they were silently dropped);
+  POST /us/settings {use_lab_label: "<test label>"} applies any named lab test; replies include applied + saved_ok.
+- uslab: two new variants test capping the US price at 85c.

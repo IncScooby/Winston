@@ -1097,7 +1097,7 @@ function usLab(d){const L=d.lab,o=$("usLab");
 function usLabBind(){const r=$("usLabRun");
  if(r)r.onclick=async()=>{r.disabled=true;try{const x=await post("/us/lab/run");toast(x.status==="started"?"US lab started. Results in about 10 minutes.":(x.note||"Already running."));USLABK="";usLoad()}catch(e){toast(e.message,true);r.disabled=false}};
  const u=$("usUseBest");if(u)u.onclick=async()=>{if(!confirm("Switch the US paper account to the lab's best way of trading and start a fresh count?"))return;
-  try{const d=await post("/us/settings",{use_lab_best:true,reset:true});usFill(d);usRender(d);toast("Testing the lab's best on the US paper account")}catch(e){toast(e.message,true)}}}
+  try{const d=await post("/us/settings",{use_lab_best:true,reset:true});usFill(d);usRender(d);toast(d.applied&&d.applied.label?"US paper account now runs: "+d.applied.label:"Testing the lab's best on the US paper account")}catch(e){toast(e.message,true)}}}
 async function usLoad(force){if(!(ME&&ME.role==="owner"))return;const n=++USN;
  try{const d=await api("/us");if(n!==USN)return;if(force||!USDIRTY&&!$("usSet").contains(document.activeElement))usFill(d);usRender(d)}
  catch(e){if(n===USN&&!US)$("usNow").innerHTML='<p class="hint">Could not load Polymarket US: '+esc(e.message)+'</p>'}}

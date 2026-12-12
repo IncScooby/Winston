@@ -55,6 +55,7 @@ from pydantic import BaseModel, create_model
 import accounts as acc_mod
 import autopsy as A
 import uslab
+import ushold
 import favs
 import strategy as strat
 
@@ -1903,6 +1904,8 @@ async def open_position(side: str, quote: Dict[str, Any], *, manual: bool, confi
         if mode == "live":
             pos["price_source"] = "polymarket-us"
             pos["fee_paid"] = order.get("fee")  # the exchange's real fee for the buy (None if it didn't say)
+            if pos["fee_paid"] is None:  # book Polymarket US's own fee formula, not the 2% paper estimate
+                pos["fee_paid"] = us_fee(shares, price)
         st["position"] = pos
         save_state()  # an open position survives a restart
         add_log(f"[{mode.upper()}] BUY {side} @ {price:.2f} x{shares:.2f} (${pos['stake']:.2f}) "
@@ -2089,6 +2092,13 @@ async def settle_position(final_quote: Optional[Dict[str, Any]]) -> None:
     if pos is None:
         return
     end = pos["window_start"] + WINDOW
+    if pos.get("engine") == "hold":
+        up = usp_outcome(pos["window_start"])  # Polymarket US settles on its own 1-minute average
+        if up is not None:
+            won = (pos["side"] == "UP") == up
+            await close_position(1.0 if won else 0.0, f"settled on Polymarket US ({'won' if won else 'lost'}, "
+                                                      f"estimated; the exchange's balance is the final word)", settle=True)
+            return
     q = final_quote or {}
     use_quote = final_quote is not None
     mid = q.get(pos["side"].lower())
@@ -2301,6 +2311,165 @@ def record_tick(ts: int, btc: float, q: Dict[str, Any]) -> None:
             pass
 
 
+# ============================================================ US HOLD ==
+# Live money on Polymarket US: buy once a round when the model's win chance beats the US price by the profile's
+# edge AFTER the taker fee, the real book depth for the stake and a safety buffer; hold it to settlement (one fee,
+# not two), with the profile's optional stop. Same math as the US lab's "Hold to the end" tests (ushold.py).
+HOLD_FILE = DATA_DIR / "us_hold.json"
+HOLD_MICRO = float(os.environ.get("HOLD_MICRO_STAKE", "2"))     # stake cap until the live record earns more
+HOLD_PROVE_N = int(os.environ.get("HOLD_PROVE_TRADES", "20"))   # live hold trades needed before scaling up
+HOLD: Dict[str, Any] = {"enabled": os.environ.get("LIVE_ENGINE", "hold") != "winston",
+                        "v": dict(ushold.DEFAULTS), "stake": 1.0}
+HOLD_RUN: Dict[str, Dict[str, Any]] = {}  # per account: this round's decision state (not saved)
+
+
+def hold_load() -> None:
+    try:
+        d = json.loads(HOLD_FILE.read_text())
+    except Exception:  # noqa: BLE001
+        return
+    HOLD["enabled"] = bool(d.get("enabled", HOLD["enabled"]))
+    HOLD["v"] = ushold.clean(d.get("v") or {}, ushold.DEFAULTS)
+    if isinstance(d.get("stake"), (int, float)):
+        HOLD["stake"] = max(1.0, float(d["stake"]))
+
+
+def hold_save() -> None:
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = HOLD_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"enabled": HOLD["enabled"], "v": HOLD["v"], "stake": HOLD["stake"]}))
+        tmp.replace(HOLD_FILE)
+    except Exception as e:  # noqa: BLE001
+        print(f"US hold: could not save ({e})", flush=True)
+
+
+def hold_record(trades: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    rows = [t for t in (st["trades"] if trades is None else trades) if t.get("engine") == "hold" and t.get("mode") == "live"]
+    return {"n": len(rows), "pnl": round(sum(t["pnl"] for t in rows), 2), "wins": sum(t["pnl"] > 0 for t in rows),
+            "fees": round(sum(t.get("fee") or 0 for t in rows), 2)}
+
+
+def hold_stake() -> Tuple[float, str]:
+    """Micro stakes until the live hold record has HOLD_PROVE_N trades AND is net positive after fees."""
+    rec = hold_record()
+    want = float(HOLD["stake"])
+    if want > HOLD_MICRO and not (rec["n"] >= HOLD_PROVE_N and rec["pnl"] > 0):
+        return HOLD_MICRO, (f"capped at ${HOLD_MICRO:g} until {HOLD_PROVE_N} live hold trades are net positive "
+                            f"(now {rec['n']} trades, ${rec['pnl']:+.2f})")
+    return want, ""
+
+
+def hold_model(ws: int, elapsed: float) -> Optional[float]:
+    if st["partial"]:
+        return None
+    raws = [p for t, p in st["history"] if t >= ws]  # this round's Coinbase prices, like the lab
+    return ushold.p_up(raws, st["us_T"].get(ws), int(elapsed))
+
+
+def hold_terry() -> Optional[Tuple[str, float]]:
+    t = terry_fresh()
+    if not t or not terry_matches(t, WINDOW - (time.time() - (st["window_start"] or 0))):
+        return None
+    item = t["item"]
+    ch = item.get("lock") if isinstance(item.get("lock"), dict) else item.get("call") if isinstance(item.get("call"), dict) else None
+    side = norm_side(ch.get("side")) if ch else None
+    conf = norm_conf(ch.get("chance") if ch.get("chance") is not None else ch.get("confidence")) if ch else None
+    return (side, conf or 0.0) if side else None
+
+
+async def hold_consider(elapsed: float, ws: int) -> None:
+    c, now, uid = HOLD["v"], time.time(), ACTIVE["uid"]
+    R = HOLD_RUN.setdefault(uid, {})
+    if R.get("ws") != ws:
+        R.clear()
+        R.update(ws=ws, done=False, fails=0, run=(None, 0, -1), last=None)
+    t = int(elapsed)
+    if R["done"] or R["run"][2] == t:
+        return
+    stake, cap_why = hold_stake()
+
+    def skip(why: str) -> None:
+        R["last"] = {"t": t, "ok": False, "why": why}
+        R["run"] = (None, 0, t)
+        think(f"hold:{why[:24]}", f"Live (hold to the end): waiting. {why}.", "wait")
+
+    if cfg["paused"]:
+        return skip("paused")
+    if st["partial"]:
+        return skip("joined this round late, sitting it out")
+    if now - st["btc_ts"] > c["max_feed_age"]:
+        return skip("BTC feed is stale")
+    if now - st["us_ws_alive"] > c["max_book_age"]:
+        return skip("Polymarket US order book stream is stale")
+    ask = {s_: us_side_now(s_, "buy", ws) for s_ in ("UP", "DOWN")}
+
+    def depth(side: str, n: float) -> Optional[float]:
+        r = us_depth_px(side, "buy", n, ws)
+        return r[0] if r else None
+    d = ushold.decide(c, t, hold_model(ws, elapsed), ask, depth, stake, hold_terry())
+    d["t"] = t
+    R["last"] = d
+    if not d["ok"]:
+        R["run"] = (None, 0, t)
+        think(f"hold:{d['why'][:24]}", f"Live (hold to the end): waiting. {d['why']}.", "wait")
+        return
+    side, n, _ = R["run"]
+    n = n + 1 if side == d["side"] else 1
+    R["run"] = (d["side"], n, t)
+    if n < c["confirm_sec"]:
+        return
+    bid = us_side_now(d["side"], "sell", ws)
+    quote = {"up": ask["UP"] or 0.5, "down": ask["DOWN"] or 0.5, "up_ask": ask["UP"], "down_ask": ask["DOWN"],
+             "up_bid": us_side_now("UP", "sell", ws), "down_bid": us_side_now("DOWN", "sell", ws),
+             "source": "polymarket-us"}
+    why = f"Hold to the end ({ushold.PROFILES[c['profile']]['label']}): {d['why']}." + (f" Stake {cap_why}." if cap_why else "")
+    try:
+        await open_position(d["side"], quote, manual=False, confidence=None, move_pct=st["last_move"] or 0.0,
+                            stake=stake, why=why)
+    except Exception as e:  # noqa: BLE001
+        R["fails"] += 1
+        R["done"] = R["fails"] >= 2  # don't hammer the exchange: two tries a round at most
+        add_log(f"[LIVE HOLD] entry failed ({R['fails']}/2): {e}")
+        log_event("error", where="hold_entry", error=str(e))
+        return
+    R["done"] = True  # once a round, like the lab
+    pos = st["position"]
+    if pos is not None:
+        pos.update(engine="hold", hold_profile=c["profile"], hold_p=d["p"], hold_edge=d["edge"],
+                   hold_px_model=d["px"], us_bid_at_entry=bid)
+        save_state()
+        add_log(f"[LIVE HOLD] BUY {d['side']} x{pos['shares']:g} at {pos['entry']:.2f}: {d['why']}")
+
+
+async def hold_manage(elapsed: float, ws: int) -> None:
+    pos = st["position"]
+    if pos["window_start"] != ws:
+        return  # settled at the round roll
+    st["us_watch"].setdefault(pos["slug"], pos["window_start"] + WINDOW + 60)
+    p = hold_model(ws, elapsed)
+    c = {**HOLD["v"], "profile": pos.get("hold_profile", HOLD["v"]["profile"])}
+    side = pos["side"]
+    if ushold.should_stop(c, side, p) and elapsed < WINDOW - 3 and time.time() - st["close_fail_ts"] >= 3:
+        bid = us_side_now(side, "sell", ws)
+        ps = p if side == "UP" else 1 - p
+        await close_position(bid if bid is not None else pos["entry"], f"model turned against it ({ps * 100:.0f}%)")
+        return
+    ps = None if p is None else (p if side == "UP" else 1 - p)
+    think(f"hold{pos['id']}", f"Holding live {side} to the end (bought at {pc(pos['entry'])})"
+          + (f", model now {ps * 100:.0f}%" if ps is not None else "") + ".", "info")
+
+
+def hold_view() -> Dict[str, Any]:
+    stake, cap_why = hold_stake()
+    today = datetime.now(TZ).date()
+    return {"enabled": HOLD["enabled"], "settings": HOLD["v"], "profiles": ushold.PROFILES,
+            "stake_setting": HOLD["stake"], "stake_now": stake, "stake_cap": cap_why,
+            "live_on": cfg["live_trading"], "last": (HOLD_RUN.get(ACTIVE["uid"]) or {}).get("last"),
+            "record": hold_record(), "today": hold_record([t for t in st["trades"] if trade_date(t) == today]),
+            "fee_k": {"gate": HOLD["v"]["fee_k"], "app": ushold.APP_FEE, "api": ushold.API_FEE}}
+
+
 async def tick_shared():
     """Market bookkeeping shared by everyone. Returns (quote, elapsed, move, ws) or None when the feed is down."""
     now, btc = time.time(), st["btc"]
@@ -2360,8 +2529,15 @@ async def tick_user(q: Dict[str, Any], elapsed: float, move: float, ws: int) -> 
         st["side_since"] = {"side": lean, "since": now}
     res = evaluate_entry(q, elapsed, move)
     st["gates"] = res[3]
-    if st["position"] is not None:
+    pos = st["position"]
+    if pos is not None and pos.get("engine") == "hold":
+        await hold_manage(elapsed, ws)
+    elif pos is not None:
         await manage_position(q, elapsed, move)
+    elif cfg["live_trading"] and HOLD["enabled"]:
+        # real money never scalps: on Polymarket US every scalp pays the taker fee twice, and the US lab showed
+        # every scalp variant losing to fees. Live entries come only from the hold-to-the-end engine.
+        await hold_consider(elapsed, ws)
     else:
         await consider_entry(q, elapsed, move, res)
 
@@ -3873,7 +4049,8 @@ USP_FILE = DATA_DIR / "us_paper.json"
 USP_OVR = ("rev_exit_pct", "take_profit", "stop_loss", "min_entry_price", "max_entry_price", "hold_to_settle_price",
            "max_tp_price")
 # buy and sell with main Winston, resting its take-profit sells at the ask for 3 s first: the US lab's best on Dec 1
-USP_DEFAULT_V = {"exit_on": "main", "exit_maker_wait": 3, "max_gap": 0.05}  # + skip 5+ pts dearer (lab, 16.7 h)
+USP_DEFAULT_V = {"decide": "fair", "fair_edge": 0.07, "fair_stop": 0.25}  # the US lab's best (Dec 11, 77 h):
+# every scalp/follow style lost to fees there; only holding to the end stayed positive
 USP: Dict[str, Any] = {"enabled": True, "v": dict(USP_DEFAULT_V), "stake": None, "eng": None, "ws": None,
                        "last_t": None, "saved_n": 0, "started": None}
 USP_VER = 5  # 2: buys the moment main Winston buys; 3: sells with it too (each drops the earlier results once); 4: rests
@@ -4135,6 +4312,7 @@ async def lifespan(_app: FastAPI):
     load_state()
     load_shared()
     usp_load()
+    hold_load()
     fav_load()
     for u in ACC.users():
         load_user(u["id"])
@@ -4816,7 +4994,31 @@ class USPSettings(BaseModel):
     cfg: Optional[Dict[str, Optional[float]]] = None
     stake: Optional[float] = None
     use_lab_best: Optional[bool] = None
+    use_lab_label: Optional[str] = None
     reset: Optional[bool] = None
+    exit_on: Optional[str] = None
+    exit_maker_wait: Optional[float] = None
+    exit_maker_guard: Optional[bool] = None
+    early_stop: Optional[float] = None
+    fair_edge: Optional[float] = None
+    fair_from: Optional[float] = None
+    fair_to: Optional[float] = None
+    fair_min: Optional[float] = None
+    fair_max: Optional[float] = None
+    fair_stop: Optional[float] = None
+
+
+class HoldSettings(BaseModel):
+    enabled: Optional[bool] = None
+    stake: Optional[float] = None
+    profile: Optional[str] = None
+    fee_k: Optional[float] = None
+    slip_buffer: Optional[float] = None
+    min_ask: Optional[float] = None
+    max_ask: Optional[float] = None
+    confirm_sec: Optional[float] = None
+    terry_veto: Optional[bool] = None
+    terry_min_conf: Optional[float] = None
 
 
 @app.get("/us")
@@ -4835,14 +5037,25 @@ async def us_settings(body: USPSettings, x_admin_token: str = Header(default="")
 
 
 def usp_apply(raw: Dict[str, Any]) -> Dict[str, Any]:
-    if raw.get("use_lab_best"):
+    applied = None
+    if raw.get("use_lab_best") or raw.get("use_lab_label"):
         try:
-            best = (json.loads(USLAB_FILE.read_text()).get("best") or {}).get("v")
+            rep_ = json.loads(USLAB_FILE.read_text())
         except Exception:  # noqa: BLE001
-            best = None
-        if not best:
+            rep_ = {}
+        if raw.get("use_lab_label"):  # one named test from the report (falls back to the code's list of tests)
+            lab = raw["use_lab_label"].strip()
+            pick = next(({"label": x["label"], "v": x["v"]} for x in rep_.get("tests") or [] if x.get("label") == lab), None) \
+                or next(({"label": lb, "v": v} for lb, v in uslab.VARIANTS if lb == lab), None)
+            if not pick or pick["v"].get("venue") == "main":
+                raise HTTPException(status_code=400, detail=f"No US lab test named '{lab}'.")
+        else:
+            pick = rep_.get("best") or None
+        if not pick or not pick.get("v"):
             raise HTTPException(status_code=400, detail="The US lab has no best setup yet.")
-        USP["v"] = usp_clean_v(best, uslab.DEFAULT_V)
+        # start from the defaults, not the current style, so nothing from the old setup leaks into the test
+        USP["v"] = usp_clean_v(pick["v"], uslab.DEFAULT_V)
+        applied = {"label": pick.get("label"), "v": USP["v"]}
     else:
         USP["v"] = usp_clean_v(raw, USP["v"])
     if "enabled" in raw:
@@ -4856,8 +5069,35 @@ def usp_apply(raw: Dict[str, Any]) -> Dict[str, Any]:
         USP["eng"].set_cfg({**cfg}, USP["v"], USP["stake"])
     usp_save()
     add_log(f"[US PAPER] Settings: {json.dumps(USP['v'])} stake ${USP['stake'] or cfg['stake_usd']:.0f}"
-            f"{'' if USP['enabled'] else ' (paused)'}")
-    return json.loads(json.dumps(usp_view(), default=str))
+            f"{'' if USP['enabled'] else ' (paused)'}" + (f" | applied lab test: {applied['label']}" if applied else ""))
+    out = json.loads(json.dumps(usp_view(), default=str))
+    out["applied"] = applied  # clear confirmation of exactly what the US paper account now runs
+    out["saved_ok"] = USP_FILE.exists()
+    return out
+
+
+@app.get("/us/hold")
+async def us_hold_view(x_admin_token: str = Header(default="")):
+    """Owner only: the live hold-to-the-end engine (settings, stake cap, last decision, live record)."""
+    require_auth(x_admin_token)
+    async with as_user(OWNER):
+        return json.loads(json.dumps(hold_view(), default=str))
+
+
+@app.post("/us/hold")
+async def us_hold_settings(body: HoldSettings, x_admin_token: str = Header(default="")):
+    require_auth(x_admin_token)
+    raw = {k: v for k, v in dump(body).items() if v is not None}
+    if "enabled" in raw:
+        HOLD["enabled"] = bool(raw["enabled"])
+    if "stake" in raw:
+        HOLD["stake"] = max(1.0, min(5000.0, float(raw["stake"])))
+    HOLD["v"] = ushold.clean(raw, HOLD["v"])
+    hold_save()
+    add_log(f"[LIVE HOLD] Settings: {'on' if HOLD['enabled'] else 'OFF (live uses Winston scalps)'}, "
+            f"stake ${HOLD['stake']:g}, {json.dumps(HOLD['v'])}")
+    async with as_user(OWNER):
+        return json.loads(json.dumps(hold_view(), default=str))
 
 
 class FavSettings(BaseModel):
