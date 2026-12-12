@@ -2847,7 +2847,11 @@ def adopt_pm_price_to_beat(ws: int, ptb: Optional[float]) -> None:
     pts = [p for t, p in st["history"] if ws - 60 <= t < ws]
     cb = (sum(pts) / len(pts)) if len(pts) >= 30 else hist_price_at(ws)
     if cb is None or abs(ptb - cb) / cb * 100 > 0.15:
-        log_shared(f"Polymarket target {ptb:,.2f} ignored: too far from Coinbase {cb}")
+        if st.get("pm_ptb_warned") != ws:
+            st["pm_ptb_warned"] = ws
+            log_shared(f"Polymarket target {ptb:,.2f} not used this round: "
+                       + ("no Coinbase price from the round start (joined late)" if cb is None
+                          else f"too far from Coinbase {cb:,.2f}"))
         return
     st["window_open"], st["basis"] = ptb, ptb - cb
     st["open_source"], st["partial"] = "polymarket price-to-beat", False
