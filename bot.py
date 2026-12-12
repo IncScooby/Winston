@@ -405,7 +405,7 @@ st: Dict[str, Any] = {
     "btc": None, "btc_ts": 0.0, "feed_source": "starting", "latency_ms": None,
     "ticks": deque(maxlen=600), "history": [], "odds_hist": [],
     "window_start": None, "window_open": None, "open_source": "", "partial": False,
-    "win_trades": {}, "win_losses": {}, "side_block": {}, "last_exit_loss": False, "basis": 0.0,
+    "win_trades": {}, "win_losses": {}, "side_block": {}, "last_exit_loss": False, "basis": 0.0, "pm_basis": deque(maxlen=12),
     "loss_streak": 0, "pause_until": 0.0, "tick_buf": [], "rounds": [], "cfg_backups": [], "my_presets": [],
     "prefs": {"view": "pro"},"decisions": [], "entry_fails": {}, "round_terry": None, "round_mom": None, "round_terry_lean": None,
     "mid_hist": deque(maxlen=400), "gates": [], "eval": {}, "side_since": {"side": None, "since": 0.0}, "last_exit_ts": 0.0, "entry_block_until": 0.0,
@@ -1089,7 +1089,7 @@ def adopt_price_to_beat() -> None:
     a few dollars (the "basis"), so we measure that offset at the window boundary and shift our price by it.
     That keeps the chart starting ON the target and the gap maths honest."""
     t, ws = st["terry"], st["window_start"]
-    if not t or ws is None or st["open_source"].startswith("terrycalls"):
+    if not t or ws is None or st["open_source"].startswith(("terrycalls", "polymarket")):
         return
     if not terry_matches(t, WINDOW - (time.time() - ws)):
         return
@@ -2169,6 +2169,7 @@ async def on_new_window(ws: int, elapsed: float, btc: float) -> None:
     st["window_open"], st["open_source"], st["partial"] = open_price, source, partial
     log_shared(f"New window {ws}: target {open_price:,.2f} ({source})" + (" - joined late, sitting out" if partial else ""))
     say("sys", f"w{ws}", f"New 5-minute window · target ${open_price:,.2f}", "sys")
+    adopt_pm_price_to_beat(ws, (st["gamma"].get(f"btc-updown-5m-{ws}") or {}).get("ptb"))
     adopt_price_to_beat()
 
 
@@ -2389,6 +2390,22 @@ def hold_stake() -> Tuple[float, str]:
     return want, ""
 
 
+FEED_MAX_BASIS = float(os.environ.get("FEED_MAX_BASIS", "40"))     # $ Coinbase may differ from Polymarket's price
+FEED_MAX_BASIS_JUMP = float(os.environ.get("FEED_MAX_BASIS_JUMP", "15"))  # $ change vs recent rounds' typical gap
+
+
+def feed_check() -> str:
+    """Live money only trades when Coinbase agrees with the price Polymarket settles on. Returns why not, or ''."""
+    if st["open_source"] != "polymarket price-to-beat":
+        return "Polymarket's own target for this round isn't in yet"
+    b, hist = st["basis"], sorted(list(st["pm_basis"])[:-1])
+    if abs(b) > FEED_MAX_BASIS:
+        return f"Coinbase is ${b:+.0f} off Polymarket's price this round, too far to trust"
+    if len(hist) >= 4 and abs(b - hist[len(hist) // 2]) > FEED_MAX_BASIS_JUMP:
+        return f"Coinbase vs Polymarket gap jumped to ${b:+.0f} (usually ${hist[len(hist) // 2]:+.0f})"
+    return ""
+
+
 def hold_model(ws: int, elapsed: float) -> Optional[float]:
     if st["partial"]:
         return None
@@ -2428,6 +2445,8 @@ async def hold_consider(elapsed: float, ws: int) -> None:
         return skip("paused")
     if st["partial"]:
         return skip("joined this round late, sitting it out")
+    if live and (why := feed_check()):
+        return skip(why)
     if now - st["btc_ts"] > c["max_feed_age"]:
         return skip("BTC feed is stale")
     if now - st["us_ws_alive"] > c["max_book_age"]:
@@ -2808,6 +2827,34 @@ def _jl(v: Any) -> list:
     return list(v or [])
 
 
+def gamma_ptb(ev: Dict[str, Any]) -> Optional[float]:
+    """Polymarket's own price to beat for this round (eventMetadata.priceToBeat, Chainlink BTC/USD 60s TWAP)."""
+    md = ev.get("eventMetadata")
+    if isinstance(md, str):
+        try:
+            md = json.loads(md)
+        except Exception:  # noqa: BLE001
+            md = None
+    v = _num(md.get("priceToBeat")) if isinstance(md, dict) else None
+    return v if v and v > 0 else None
+
+
+def adopt_pm_price_to_beat(ws: int, ptb: Optional[float]) -> None:
+    """Polymarket's priceToBeat is THE target (it outranks Terry's copy). Basis = target minus Coinbase's average
+    over the same 60 seconds the TWAP covers, so the chart and the gap maths sit on the market's own price."""
+    if not ptb or st["window_start"] != ws or st["open_source"] == "polymarket price-to-beat":
+        return
+    pts = [p for t, p in st["history"] if ws - 60 <= t < ws]
+    cb = (sum(pts) / len(pts)) if len(pts) >= 30 else hist_price_at(ws)
+    if cb is None or abs(ptb - cb) / cb * 100 > 0.15:
+        log_shared(f"Polymarket target {ptb:,.2f} ignored: too far from Coinbase {cb}")
+        return
+    st["window_open"], st["basis"] = ptb, ptb - cb
+    st["open_source"], st["partial"] = "polymarket price-to-beat", False
+    st["pm_basis"].append(ptb - cb)
+    log_shared(f"Target {ptb:,.2f} from Polymarket; basis vs Coinbase {ptb - cb:+.2f}")
+
+
 def fetch_gamma(slug: str) -> Dict[str, Any]:
     """Parse Polymarket's event JSON into {up, down, tokens}. Outcome names are mapped by label (never by
     position), closed markets are skipped, and an event whose slug doesn't match is rejected."""
@@ -2826,7 +2873,8 @@ def fetch_gamma(slug: str) -> Dict[str, Any]:
             continue
         px = {sd: norm_price(p) for sd, p in zip(sides, prices)}
         tokens = {sd: str(i) for sd, i in zip(sides, ids)} if len(ids) == len(sides) else {}
-        return {"slug": slug, "up": px.get("up"), "down": px.get("down"), "tokens": tokens, "fetched": time.time()}
+        return {"slug": slug, "up": px.get("up"), "down": px.get("down"), "tokens": tokens, "fetched": time.time(),
+                "ptb": gamma_ptb(ev)}
     raise RuntimeError("no open Up/Down market in event")
 
 
@@ -2873,6 +2921,7 @@ async def gamma_task() -> None:
                 st["gamma"][slug] = await asyncio.to_thread(fetch_gamma, slug)
                 if i == 0:
                     st["gamma_status"] = "ok"
+                    adopt_pm_price_to_beat(w, st["gamma"][slug].get("ptb"))
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -4678,6 +4727,8 @@ async def debug_alignment(gamma: bool = True, x_admin_token: str = Header(defaul
     out = {
         "window": {"slug": slug, "seconds_left": round(WINDOW - (now - ws), 1)},
         "target": {"used": st["window_open"], "source": st["open_source"], "terry_price_to_beat": ptb,
+                   "polymarket_price_to_beat": (st["gamma"].get(f"btc-updown-5m-{st['window_start']}") or {}).get("ptb"),
+                   "recent_basis": [round(b, 2) for b in st["pm_basis"]], "live_feed_check": feed_check() or "ok",
                    "used_minus_terry": None if ptb is None or st["window_open"] is None else round(st["window_open"] - ptb, 2)},
         "btc": {"coinbase_raw": st["btc"], "basis": round(st["basis"], 2), "shown_on_chart": adj,
                 "gap_usd": None if adj is None or st["window_open"] is None else round(adj - st["window_open"], 2),
