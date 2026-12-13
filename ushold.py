@@ -40,7 +40,8 @@ DEFAULTS: Dict[str, Any] = {
     "max_feed_age": 3.0,     # seconds: BTC price must be this fresh
     "max_book_age": 5.0,     # seconds: US order-book stream must be this fresh
     # Dec 11: Lukas's exits. Selling at 93c costs only ~0.7 pt of fee, so cashing out beats riding to 100%.
-    "price_stop": 0.12,      # sell when the US bid is this many points under the entry (0 = off)
+    "price_stop": 0.0,       # sell when the US bid is this many points under the entry (0 = off). Off: untested in
+                             # the lab and 113 paper stops at 12 pts lost $1,666 with 0% win (Dec 12)
     "take_at": 0.93,         # sell when the US bid reaches this (1 = ride to the end)
     "stop_min_hold": 5,      # seconds held before the price stop can fire (skips the first-second wobble)
 }

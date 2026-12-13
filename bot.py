@@ -333,8 +333,8 @@ def _preset(**over: Any) -> Dict[str, Any]:
 # Every preset sets EVERY preset key, so applying one visibly moves every slider.
 PRESET_LIST = [
     {"id": "hold", "label": "Hold to the end", "emoji": "", "blurb": "Recommended for Polymarket US. One buy a round "
-     "(15-240s) when the model beats the US price by 7+ pts after fees. Sells at 93c, or on a 12 pt drop "
-     "or the model falling under 25%. The only setup that made money after US fees in the US lab.",
+     "(15-240s) when the model beats the US price by 7+ pts after fees. Sells at 93c "
+     "or when the model falls under 25%. The only setup that made money after US fees in the US lab.",
      "values": _preset(engine="hold", entry_min_sec=15, entry_max_sec=240, max_trades_per_window=1, min_edge=0.07,
                        min_entry_price=0.30, max_entry_price=0.90, allow_reentry_after_loss=False, allow_flip=False)},
     {"id": "default", "label": "Early scalp", "emoji": "⚖️", "blurb": "Recommended. Enters in the first 75s on quality setups. Up to 2 trades.",
@@ -2362,6 +2362,11 @@ def hold_load() -> None:
         return
     HOLD["enabled"] = bool(d.get("enabled", HOLD["enabled"]))
     HOLD["v"] = ushold.clean(d.get("v") or {}, ushold.DEFAULTS)
+    if int(d.get("ver") or 1) < 2:
+        # Dec 12: the 12 pt price stop was never in the US lab and lost $1,666 over 113 paper trades (0% win):
+        # the thin US book dips 12 pts on noise and the stop sells at the bottom. Back to the lab-tested exits.
+        HOLD["v"]["price_stop"] = 0.0
+        hold_save()
     if isinstance(d.get("stake"), (int, float)):
         HOLD["stake"] = max(1.0, float(d["stake"]))
 
@@ -2370,7 +2375,7 @@ def hold_save() -> None:
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         tmp = HOLD_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"enabled": HOLD["enabled"], "v": HOLD["v"], "stake": HOLD["stake"]}))
+        tmp.write_text(json.dumps({"ver": 2, "enabled": HOLD["enabled"], "v": HOLD["v"], "stake": HOLD["stake"]}))
         tmp.replace(HOLD_FILE)
     except Exception as e:  # noqa: BLE001
         print(f"US hold: could not save ({e})", flush=True)
@@ -3164,9 +3169,10 @@ async def run_lab() -> None:
         (DATA_DIR / "lab_input.json").write_text(json.dumps(inp, default=str))
         rc = await run_lab_process(on_start=lambda: st.__setitem__("lab_status", "running"))
         st["lab_status"] = lab_done_status(rc)
+        st["lab_running"] = False  # the owner's report is done: free the button before the community report runs
         log_shared(f"Lab report {st['lab_status']}.")
         if ACC.users():
-            await run_community()
+            asyncio.create_task(run_community())  # its own flag; never holds the owner's Lab button
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001
