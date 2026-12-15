@@ -2367,6 +2367,12 @@ def hold_load() -> None:
         # the thin US book dips 12 pts on noise and the stop sells at the bottom. Back to the lab-tested exits.
         HOLD["v"]["price_stop"] = 0.0
         hold_save()
+    if int(d.get("ver") or 1) < 3:
+        # Dec 14: back to exactly what the US lab tested (+$405 over 189 trades): ride winners to the $1 settlement
+        # instead of selling at 93c, and the 60-240s entry window from ushold.PROFILES (15s entries were untested; the
+        # lab's early 20-150s window lost $515). Paper had been stopping out ~46% of trades and capping every win.
+        HOLD["v"]["take_at"] = 1.0
+        hold_save()
     if isinstance(d.get("stake"), (int, float)):
         HOLD["stake"] = max(1.0, float(d["stake"]))
 
@@ -2375,7 +2381,7 @@ def hold_save() -> None:
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         tmp = HOLD_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"ver": 2, "enabled": HOLD["enabled"], "v": HOLD["v"], "stake": HOLD["stake"]}))
+        tmp.write_text(json.dumps({"ver": 3, "enabled": HOLD["enabled"], "v": HOLD["v"], "stake": HOLD["stake"]}))
         tmp.replace(HOLD_FILE)
     except Exception as e:  # noqa: BLE001
         print(f"US hold: could not save ({e})", flush=True)

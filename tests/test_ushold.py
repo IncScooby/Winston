@@ -9,10 +9,14 @@ def depth_none(side, n): return None
 assert abs(H.fee(100, 0.5) - 2.75) < 1e-9
 # 2. net edge clears fee + buffer
 assert abs(H.net_edge(0.80, 0.70, 0.11, 0.01) - (0.80-0.70-0.11*0.21-0.01)) < 1e-12
-# 2b. Dec 11 exits: take profit at 93c, 12 pt stop after 5s
-assert H.price_exit(C, 0.70, 0.94, 30).startswith("took profit")
-assert H.price_exit(C, 0.70, 0.57, 30).startswith("stop loss")
-assert H.price_exit(C, 0.70, 0.57, 2) is None and H.price_exit(C, 0.70, 0.62, 30) is None
+# 2b. defaults ride to the end (lab-tested); the optional exits still work when set
+assert H.price_exit(C, 0.70, 0.99, 30) is None and H.price_exit(C, 0.70, 0.10, 30) is None
+X = {**C, "take_at": 0.93, "price_stop": 0.12}
+assert H.price_exit(X, 0.70, 0.94, 30).startswith("took profit")
+assert H.price_exit(X, 0.70, 0.57, 30).startswith("stop loss")
+assert H.price_exit(X, 0.70, 0.57, 2) is None and H.price_exit(X, 0.70, 0.62, 30) is None
+# 2c. entries only in the lab-tested 60-240s window
+assert not H.decide(C, 30, 0.95, {"UP": 0.60, "DOWN": 0.42}, None, 2)["ok"]
 # 3. window / thresholds
 d = H.decide(C, 10, 0.9, {"UP": 0.6, "DOWN": 0.42}, None, 2)
 assert not d["ok"] and "window" in d["why"]
@@ -57,7 +61,7 @@ agree = total = 0
 for r in range(300):
     usT = 90000.0; raws = [usT]; vol = random.choice([0.0002, 0.0004, 0.0008])
     ua = 0.5
-    e = U.USPaper({"stake_usd": 50, "min_btc_move": 0.01, "streak_pause_windows": 0, "loss_streak_pause": 99}, {"decide": "fair", "fair_edge": 0.07, "fair_stop": 0.25, "fair_from": 15})
+    e = U.USPaper({"stake_usd": 50, "min_btc_move": 0.01, "streak_pause_windows": 0, "loss_streak_pause": 99}, {"decide": "fair", "fair_edge": 0.07, "fair_stop": 0.25})
     e.fair_lag = 0; e.new_round(1_000_000 + r * 300, usT, usT)
     c = {**C, "slip_buffer": 0.0}
     lab_t = mine_t = None

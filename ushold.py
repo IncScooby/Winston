@@ -24,9 +24,9 @@ API_FEE = 0.0695    # API taker rate (Nov 25 schedule); a temporary API rebate m
 # The two setups that stayed net-positive in both halves of the US lab. "stop25" is the lab's current best.
 PROFILES: Dict[str, Dict[str, Any]] = {
     "stop25": {"label": "Hold to the end: 7+ pts, sell if the model drops under 25%",
-               "edge": 0.07, "from": 15, "to": 240, "stop": 0.25},
+               "edge": 0.07, "from": 60, "to": 240, "stop": 0.25},
     "edge4": {"label": "Hold to the end: model beats the US price by 4+ pts (60-240s)",
-              "edge": 0.04, "from": 15, "to": 240, "stop": 0.0},
+              "edge": 0.04, "from": 60, "to": 240, "stop": 0.0},
 }
 
 DEFAULTS: Dict[str, Any] = {
@@ -42,7 +42,8 @@ DEFAULTS: Dict[str, Any] = {
     # Dec 11: Lukas's exits. Selling at 93c costs only ~0.7 pt of fee, so cashing out beats riding to 100%.
     "price_stop": 0.0,       # sell when the US bid is this many points under the entry (0 = off). Off: untested in
                              # the lab and 113 paper stops at 12 pts lost $1,666 with 0% win (Dec 12)
-    "take_at": 0.93,         # sell when the US bid reaches this (1 = ride to the end)
+    "take_at": 1.0,          # sell when the US bid reaches this (1 = ride to the end). Dec 14: 93c was untested in the
+                             # lab and halved the wins (same rounds settled at $1: +$9 vs +$4, +$42 vs +$8)
     "stop_min_hold": 5,      # seconds held before the price stop can fire (skips the first-second wobble)
 }
 
