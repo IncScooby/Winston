@@ -2373,6 +2373,12 @@ def hold_load() -> None:
         # lab's early 20-150s window lost $515). Paper had been stopping out ~46% of trades and capping every win.
         HOLD["v"]["take_at"] = 1.0
         hold_save()
+    if int(d.get("ver") or 1) < 4:
+        # Dec 15: the 25% stop picked the loser every time today (3/3 rounds went the other way), but the losses were
+        # -$29 to -$38 against +$9 to +$13 wins because entries went up to 84c. Every US lab reading of "stop under
+        # 25%, US price 85c max" beat the uncapped version (+$28 to +$185 vs +$15). Cap entries at 85c.
+        HOLD["v"]["max_ask"] = min(HOLD["v"]["max_ask"], 0.85)
+        hold_save()
     if isinstance(d.get("stake"), (int, float)):
         HOLD["stake"] = max(1.0, float(d["stake"]))
 
@@ -2381,7 +2387,7 @@ def hold_save() -> None:
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         tmp = HOLD_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"ver": 3, "enabled": HOLD["enabled"], "v": HOLD["v"], "stake": HOLD["stake"]}))
+        tmp.write_text(json.dumps({"ver": 4, "enabled": HOLD["enabled"], "v": HOLD["v"], "stake": HOLD["stake"]}))
         tmp.replace(HOLD_FILE)
     except Exception as e:  # noqa: BLE001
         print(f"US hold: could not save ({e})", flush=True)

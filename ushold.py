@@ -33,7 +33,7 @@ DEFAULTS: Dict[str, Any] = {
     "profile": "stop25",
     "fee_k": APP_FEE,        # gate on the app rate even though orders go through the API: room to spare
     "slip_buffer": 0.01,     # extra points the edge must clear on top of the fee and the walked-book price
-    "min_ask": 0.30, "max_ask": 0.90,  # the lab-tested range (a lab variant also tests capping at 0.85)
+    "min_ask": 0.30, "max_ask": 0.85,  # Dec 15: 85c cap beat 90c in every US lab reading (risk $36 to win $9 at 84c)
     "confirm_sec": 1,        # seconds in a row the edge must hold (1 = act now; the lab filled a second later)
     "terry_veto": True,      # skip when Terry has CALLED the other side with at least terry_min_conf
     "terry_min_conf": 60.0,
