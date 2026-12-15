@@ -2530,7 +2530,11 @@ async def hold_manage(elapsed: float, ws: int) -> None:
             pos["fee_pct"] = round(pos["fee_pct"] + ushold.APP_FEE * bid_now * (1 - bid_now) / pos["entry"] * 100, 4)
         await close_position(bid_now, pex)
         return
-    if ushold.should_stop(c, side, p) and elapsed < WINDOW - 3 and time.time() - st["close_fail_ts"] >= 3:
+    # Dec 15: the market must agree before the model stop sells. Over 37 paper stops, every one that fired with the
+    # bid still at 50c+ (0.65, 0.67, 0.95, 0.99 x3) was on the side that went on to win.
+    market_agrees = bid_now is None or bid_now < 0.5
+    if (ushold.should_stop(c, side, p) and market_agrees and elapsed < WINDOW - 3
+            and time.time() - st["close_fail_ts"] >= 3):
         bid = us_side_now(side, "sell", ws)
         ps = p if side == "UP" else 1 - p
         px = bid if bid is not None else pos["entry"]
