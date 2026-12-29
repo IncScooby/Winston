@@ -55,6 +55,7 @@ from pydantic import BaseModel, create_model
 import accounts as acc_mod
 import autopsy as A
 import uslab
+import edges
 import ushold
 import favs
 import strategy as strat
@@ -2508,8 +2509,8 @@ async def hold_consider(elapsed: float, ws: int) -> None:
     if pos is not None:
         pos.update(engine="hold", hold_profile=c["profile"], hold_p=d["p"], hold_edge=d["edge"],
                    hold_px_model=d["px"], us_bid_at_entry=bid)
-        if pos["mode"] == "paper":  # Polymarket US's taker fee as a % of the stake: 0.11 x (1 - price)
-            pos["fee_pct"] = round(ushold.APP_FEE * (1 - pos["entry"]) * 100, 4)
+        if pos["mode"] == "paper":  # Polymarket US's API taker fee as a % of the stake: 0.0695 x (1 - price)
+            pos["fee_pct"] = round(ushold.API_FEE * (1 - pos["entry"]) * 100, 4)
             pos.pop("us_entry", None)  # it already IS the US price: no separate shadow line
         save_state()
         add_log(f"[{pos['mode'].upper()} HOLD] BUY {d['side']} x{pos['shares']:g} at {pos['entry']:.2f}: {d['why']}")
@@ -2527,7 +2528,7 @@ async def hold_manage(elapsed: float, ws: int) -> None:
     pex = ushold.price_exit(c, pos["entry"], bid_now, time.time() - pos.get("opened_at", 0))
     if pex and elapsed < WINDOW - 3 and time.time() - st["close_fail_ts"] >= 3:
         if pos["mode"] == "paper":  # selling early is a second taker order: add its fee
-            pos["fee_pct"] = round(pos["fee_pct"] + ushold.APP_FEE * bid_now * (1 - bid_now) / pos["entry"] * 100, 4)
+            pos["fee_pct"] = round(pos["fee_pct"] + ushold.API_FEE * bid_now * (1 - bid_now) / pos["entry"] * 100, 4)
         await close_position(bid_now, pex)
         return
     # Dec 15: the market must agree before the model stop sells. Over 37 paper stops, every one that fired with the
@@ -2539,7 +2540,7 @@ async def hold_manage(elapsed: float, ws: int) -> None:
         ps = p if side == "UP" else 1 - p
         px = bid if bid is not None else pos["entry"]
         if pos["mode"] == "paper":  # selling early is a second taker order: add its fee
-            pos["fee_pct"] = round(pos["fee_pct"] + ushold.APP_FEE * px * (1 - px) / pos["entry"] * 100, 4)
+            pos["fee_pct"] = round(pos["fee_pct"] + ushold.API_FEE * px * (1 - px) / pos["entry"] * 100, 4)
         await close_position(px, f"model turned against it ({ps * 100:.0f}%)")
         return
     ps = None if p is None else (p if side == "UP" else 1 - p)
@@ -4209,6 +4210,115 @@ async def us_result_task() -> None:
             done.pop(k, None)
 
 
+# ================================================================ EDGES ==
+# Forward paper test of the Dec 29 research (edges.py): PAPER ONLY, its own ledger, no link to any account's trades.
+EDGES: Dict[str, Any] = {"led": None, "err": ""}
+
+
+def _edge_quotes(ws: int) -> Tuple[Any, Any, Any, Any]:
+    """Live Up bid/ask on Polymarket US and on the main site, or Nones when either stream isn't fresh."""
+    b, q, now = st["us_book"].get("cpc-" + us_event_slug(ws)) or {}, st["last_quote"] or {}, time.time()
+    if now - st["us_ws_alive"] > 3 or now - st["pm_last_msg"] > 3 or st["us_long_is"] != "UP" \
+            or not str(q.get("source", "")).startswith("polymarket-ws"):
+        return None, None, None, None
+    return b.get("bid"), b.get("ask"), q.get("up_bid"), q.get("up_ask")
+
+
+async def edges_gap_task() -> None:
+    await asyncio.sleep(60)
+    EDGES["led"] = EDGES["led"] or edges.Ledger(DATA_DIR / "edges.json")
+    led, rules = EDGES["led"], {k: edges.GapRule(v) for k, v in edges.GAPS.items()}
+    first_ws = st["window_start"]  # joined late: start with the next round
+    while True:
+        await asyncio.sleep(0.25)
+        try:
+            ws, now = st["window_start"], time.time()
+            if not ws or ws == first_ws or not 0 <= now - ws < WINDOW:
+                continue
+            quotes, slug = _edge_quotes(ws), "cpc-" + us_event_slug(ws)
+            for name, rule in rules.items():
+                d = rule.step(ws, now, *quotes)
+                if not d or led.has(name, slug):
+                    continue
+                r = us_depth_px(d["side"], "buy", edges.STAKE / max(0.05, d["seen"]), ws)
+                if r is None or not edges.PX_LO <= r[0] <= edges.PX_HI or r[0] > d["limit"]:
+                    print(f"EDGES {name}: missed {d['side']} on {slug}: wanted {d['seen']:.2f}, book {r}", flush=True)
+                    continue
+                led.add(name, slug, ws + WINDOW, d["side"], r[0], gap=d["gap"], t=int(now - ws))
+                print(f"EDGES {name}: paper buy {d['side']} at {r[0]:.3f} (gap {d['gap'] * 100:.1f} pts) {slug}", flush=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            EDGES["err"] = describe_exc(e)[:200]
+            await asyncio.sleep(5)
+
+
+def _edge_candles(before: int) -> List[Tuple[float, float, float, float]]:
+    """The 21+ finished 15-minute Coinbase candles before this moment, oldest first."""
+    r = requests.get("https://api.exchange.coinbase.com/products/BTC-USD/candles", params={"granularity": 900},
+                     headers={"User-Agent": "winston"}, timeout=6)
+    r.raise_for_status()
+    rows = sorted((x for x in r.json() if x[0] < before), key=lambda x: x[0])[-30:]
+    if len(rows) < 21 or rows[-1][0] != before - 900 or any(b[0] - a[0] != 900 for a, b in zip(rows, rows[1:])):
+        return []
+    return [(x[3], x[2], x[1], x[4]) for x in rows]
+
+
+async def edges_snap_task() -> None:
+    await asyncio.sleep(70)
+    EDGES["led"] = EDGES["led"] or edges.Ledger(DATA_DIR / "edges.json")
+    led, said = EDGES["led"], 0.0
+    while True:
+        try:
+            now = time.time()
+            ws = int(now // 900 * 900) + 900
+            for slug in led.due(now):  # official results while waiting for the next round
+                lw = us_long_won({"market": (lambda m: m.get("market", m))(
+                    to_plain(await asyncio.to_thread(market_client().markets.retrieve_by_slug, slug)))})
+                if lw is not None:
+                    for r in led.settle(slug, lw):
+                        print(f"EDGES {r['rule']}: {r['side']} {'WON' if r['won'] else 'lost'} ${r['pnl']:+.2f} {slug}", flush=True)
+            if now - said > 3600:
+                said = now
+                print("EDGES report " + json.dumps(edges.report(led.rows)), flush=True)
+            wait = ws + 4 - time.time()
+            if wait > 35:
+                await asyncio.sleep(30)
+                continue
+            await asyncio.sleep(max(0.0, wait))
+            c: List[Any] = []
+            for _ in range(4):  # the candle that just finished can take a few seconds to show up
+                c = await asyncio.to_thread(_edge_candles, ws)
+                if c:
+                    break
+                await asyncio.sleep(3)
+            side, why = edges.snap_signal(c)
+            if not side:
+                if not c:
+                    print("EDGES snap: no finished candle in time, round skipped", flush=True)
+                continue
+            d0 = datetime.fromtimestamp(ws, timezone.utc)
+            rule = "snap_wkend" if d0.weekday() >= 5 else "snap_wkday"
+            slug = "cpc-btc-updown-15m-" + d0.strftime("%Y-%m-%d-%H%M") + "z"
+            book = to_plain(await asyncio.to_thread(market_client().markets.book, slug))
+            lv = edges.side_levels(book, side)
+            px = edges.walk(lv, edges.STAKE / lv[0][0]) if lv else None
+            late = time.time() - ws
+            if px is None or px > edges.SNAP_MAX_ASK or px < 0.2 or late > 40:
+                print(f"EDGES {rule}: {side} signal ({why}) not bought: price {px}, {late:.0f}s in, {slug}", flush=True)
+                continue
+            if not led.has(rule, slug):
+                led.add(rule, slug, ws + 900, side, px, why=why, t=int(late))
+                print(f"EDGES {rule}: paper buy {side} at {px:.3f} ({why}), {late:.0f}s in, {slug}", flush=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            EDGES["err"] = describe_exc(e)[:200]
+            print("EDGES error: " + EDGES["err"], flush=True)
+            await asyncio.sleep(15)
+
+
+
 HIRES_FILE = DATA_DIR / "hires.jsonl"  # the speed test's data: 10 samples a second (see usfast.py)
 HIRES_MAX = int(os.environ.get("HIRES_MAX_MB", "40")) * 1024 * 1024  # rotated to hires.jsonl.1 past this size
 
@@ -4553,7 +4663,8 @@ async def lifespan(_app: FastAPI):
     tasks = [asyncio.create_task(f()) for f in
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
               lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task, us_lab_task, us_check_task,
-              us_result_task, us_target_task, hires_task, fast_task, fav_task, fav_ws_task)]
+              us_result_task, us_target_task, hires_task, fast_task, fav_task, fav_ws_task,
+              edges_gap_task, edges_snap_task)]
     try:
         yield
     finally:
@@ -5356,6 +5467,14 @@ async def favs_view(x_admin_token: str = Header(default="")):
     """Owner only: the Favorites paper test (pretend waiting orders on pregame favorites on Polymarket US)."""
     require_auth(x_admin_token)
     return json.loads(json.dumps(fav_view(), default=str))
+
+
+@app.get("/edges")
+async def edges_view(x_admin_token: str = Header(default="")):
+    """Owner only: the forward paper test of the Dec 29 research rules (edges.py)."""
+    require_auth(x_admin_token)
+    rows = EDGES["led"].rows if EDGES["led"] else []
+    return {"report": edges.report(rows), "recent": rows[-50:], "error": EDGES["err"]}
 
 
 @app.post("/favs/settings")

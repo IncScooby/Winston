@@ -1,0 +1,26 @@
+import sys,tempfile
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).parent.parent))
+import edges as E
+def run(seq,need=.03):
+    r=E.GapRule(need);out=[]
+    for i,(t,q) in enumerate(seq):
+        d=r.step(1000,1000+t,*q)
+        if d:out.append((t,d))
+    return out
+G=(.50,.51,.545,.555);N=(.50,.51,.50,.51)
+assert E.gap(*G)==("UP",.55-.51) or abs(E.gap(*G)[1]-.04)<1e-9
+assert E.gap(.50,.51,.45,.46)[0]=="DOWN" and abs(E.gap(.50,.51,.45,.46)[1]-.045)<1e-9
+o=run([(20+i*.25,G) for i in range(40)]);assert len(o)==1 and o[0][0]==24.0 and o[0][1]["side"]=="UP",o       # 3 s held + 1 s delay, once
+assert not run([(20+i*.25,G if i%10 else N) for i in range(40)])                                             # broken gap restarts the clock
+assert not run([(20+i*.25,G) for i in range(40)],.06) and not run([(20+i*.25,(None,)*4) for i in range(40)])
+assert not run([(1+i*.25,G) for i in range(30)])                                                             # too early in the round
+f=[(100,101,99,100)]*20
+assert E.snap_signal(f+[(100,103,100,102)])[0]=="DOWN" and E.snap_signal(f+[(100,100,97,98)])[0]=="UP"
+u=[(100,120,80,100)]*16+[(100,102,99,101)]*5
+assert E.snap_signal(u)==("DOWN","5 up candles in a row") and E.snap_signal(f+[(100,100.5,99.5,100.2)])[0] is None and E.snap_signal(f)[0] is None
+b={"marketData":{"bids":[{"px":{"value":"0.48"},"qty":"5"},{"px":{"value":"0.47"},"qty":"50"}],"offers":[{"px":{"value":"0.50"},"qty":"100"}]}}
+assert E.side_levels(b,"DOWN")==[(.52,5.0),(.53,50.0)] and abs(E.walk(E.side_levels(b,"DOWN"),10)-.525)<1e-9 and E.walk([(.5,1)],5) is None
+L=E.Ledger(Path(tempfile.mkdtemp())/"e.json");L.add("gap3","s",1000,"DOWN",.5);assert L.has("gap3","s") and L.due(1050)==["s"]
+r=L.settle("s",False)[0];assert r["won"] and abs(r["pnl"]-10*(.5-.0695*.25))<1e-3 and L.due(1050)==[] and E.report(L.rows)["gap3"]["n"]==1
+print("edges tests ok")
