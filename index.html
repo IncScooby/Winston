@@ -426,6 +426,9 @@ body.explain .tipOn{outline:2px solid var(--sk);outline-offset:2px}
 <div class="pane" id="p_log"><pre id="liveOut" class="hint" hidden style="white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto;margin:0 0 8px;padding:10px;border:1px solid var(--ln2);border-radius:10px;background:var(--pn2);font:12px var(--mono)"></pre><div class="row" style="margin-bottom:8px"><button class="btn" id="dlData">Download data (zip)</button><button class="btn" id="liveChk">Check live setup</button><button class="btn" id="labBtn">Lab report</button><span class="hint">Recorded market rows, trade events and saved state, for backtesting.</span></div><div id="labOut" class="lab" hidden></div><div class="hint" id="oddsDiag" style="margin-bottom:8px"></div><pre id="log"></pre></div>
 <div class="pane" id="p_us">
 <div class="usnow" id="usNow" data-tip="The same 5-minute Bitcoin round on two exchanges. Polymarket US is where your real money trades. Main is the Polymarket feed Winston reads for its signals. Their prices and even their start prices differ, so a trade can do better on one than the other."><p class="hint">Loading Polymarket US…</p></div>
+<h3>Live rule tests <span class="mu" style="font-weight:500">(paper)</span></h3>
+<p class="hint" id="edHint">Loading…</p>
+<div class="usl" id="edBody"></div>
 <div class="ushd"><h3>US paper account</h3><button class="tgl" role="switch" id="usOn" aria-checked="false" data-tip="Turns the US paper account on or off. It trades pretend money with Polymarket US's real prices and fees, separately from your main paper account."><i></i><span>Off</span></button></div>
 <p class="hint" id="usSince"></p>
 <div class="tiles" id="usTiles"></div>
@@ -1104,7 +1107,13 @@ function usLabBind(){const r=$("usLabRun");
  if(r)r.onclick=async()=>{r.disabled=true;try{const x=await post("/us/lab/run");toast(x.status==="started"?"US lab started. Results in about 10 minutes.":(x.note||"Already running."));USLABK="";usLoad()}catch(e){toast(e.message,true);r.disabled=false}};
  const u=$("usUseBest");if(u)u.onclick=async()=>{if(!confirm("Switch the US paper account to the lab's best way of trading and start a fresh count?"))return;
   try{const d=await post("/us/settings",{use_lab_best:true,reset:true});usFill(d);usRender(d);toast(d.applied&&d.applied.label?"US paper account now runs: "+d.applied.label:"Testing the lab's best on the US paper account")}catch(e){toast(e.message,true)}}}
-async function usLoad(force){if(!(ME&&ME.role==="owner"))return;const n=++USN;
+let EDT=0;
+async function edLoad(){if(Date.now()-EDT<15000)return;EDT=Date.now();
+ try{const d=await api("/edges"),B=d.board||[],N=d.need||300;
+  $("edHint").textContent=`Each rule bets a pretend $5 on real prices, with fees. A rule needs ${N} finished bets, a profit in both halves and a result too good to be luck before it's worth real money.`;
+  $("edBody").innerHTML=B.map(x=>`<div class="${x.verdict==="Passed"?"hi":""}"><span class="a">${esc(x.name)}</span><b class="r ${x.n?cls(x.pnl):""}">${x.n?usd(x.pnl):"–"}</b><small>${esc(x.what)}<br>${x.n} of ${N} bets, ${x.won} won${x.open?`, ${x.open} open`:""}. ${esc(x.verdict)}.</small></div>`).join("")}
+ catch(e){EDT=0;if(!$("edBody").innerHTML)$("edHint").textContent="Could not load the rule tests: "+e.message}}
+async function usLoad(force){if(!(ME&&ME.role==="owner"))return;edLoad();const n=++USN;
  try{const d=await api("/us");if(n!==USN)return;if(force||!USDIRTY&&!$("usSet").contains(document.activeElement))usFill(d);usRender(d)}
  catch(e){if(n===USN&&!US)$("usNow").innerHTML='<p class="hint">Could not load Polymarket US: '+esc(e.message)+'</p>'}}
 ["usDecide","usExit","usEntry","usTpBy"].forEach(id=>document.querySelectorAll("#"+id+" button").forEach(b=>b.onclick=()=>{usSeg(id,b.dataset.v);USDIRTY=true;usTaker()}));

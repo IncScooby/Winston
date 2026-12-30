@@ -27,7 +27,9 @@ import asyncio
 import functools
 import hashlib
 import hmac
+import gzip
 import shutil
+import threading
 import sys
 import io
 import zipfile
@@ -2304,6 +2306,31 @@ def us_tick_fields() -> Dict[str, Any]:
     return out
 
 
+OLD_TICKS_KEEP = 8  # zipped recordings kept besides the two live files: about 12 more days, a few MB each
+
+
+def _keep_old_ticks() -> None:
+    """Before a rotation overwrites ticks.jsonl.1, set it aside and zip it in the background: rules need weeks of data."""
+    old = TICK_FILE.with_suffix(".jsonl.1")
+    if not old.exists():
+        return
+    part = DATA_DIR / f"oldticks-{int(time.time())}.jsonl"
+    old.replace(part)
+
+    def work() -> None:
+        try:
+            gz = part.with_suffix(".jsonl.gz")
+            with part.open("rb") as f, gzip.open(gz.with_suffix(".tmp"), "wb") as g:
+                shutil.copyfileobj(f, g)
+            gz.with_suffix(".tmp").replace(gz)
+            part.unlink()
+            for p in sorted(DATA_DIR.glob("oldticks-*.jsonl.gz"))[:-OLD_TICKS_KEEP]:
+                p.unlink()
+        except Exception as e:  # noqa: BLE001
+            print(f"old ticks not kept: {type(e).__name__}", flush=True)
+    threading.Thread(target=work, daemon=True).start()
+
+
 def record_tick(ts: int, btc: float, q: Dict[str, Any]) -> None:
     """One JSON line per second with everything the strategy saw, so backtest.py can replay REAL market data.
     Buffered and flushed every 20s; file rotates at 40 MB."""
@@ -2319,6 +2346,7 @@ def record_tick(ts: int, btc: float, q: Dict[str, Any]) -> None:
         try:
             DATA_DIR.mkdir(parents=True, exist_ok=True)
             if TICK_FILE.exists() and TICK_FILE.stat().st_size > 40_000_000:
+                _keep_old_ticks()
                 TICK_FILE.replace(TICK_FILE.with_suffix(".jsonl.1"))
             with TICK_FILE.open("a") as f:
                 f.write("\n".join(buf) + "\n")
@@ -2531,6 +2559,25 @@ async def hold_manage(elapsed: float, ws: int) -> None:
         if pos["mode"] == "paper":  # selling early is a second taker order: add its fee
             pos["fee_pct"] = round(pos["fee_pct"] + ushold.API_FEE * bid_now * (1 - bid_now) / pos["entry"] * 100, 4)
         await close_position(bid_now, pex)
+        return
+    if pos["mode"] == "paper":
+        # Dec 30, paper only: sell when Polymarket US pays more than the main site says the bet is worth, in place of
+        # the model stop, which usually sold at 10-20c after most of the money was gone. Live keeps the old rule.
+        _b, _a, mb, ma = _edge_quotes(ws)
+        due = pos.get("overpay_due")
+        if due and time.time() >= due:
+            pos["overpay_due"] = None
+            if bid_now is not None and 0 < bid_now < 1 and elapsed < WINDOW - 3 and time.time() - st["close_fail_ts"] >= 3:
+                pos["fee_pct"] = round(pos["fee_pct"] + ushold.API_FEE * bid_now * (1 - bid_now) / pos["entry"] * 100, 4)
+                await close_position(bid_now, "got out early: Polymarket US paid more than it was worth")
+                return
+        elif not due and elapsed < WINDOW - 5 and time.time() - pos.get("opened_at", 0) >= 1 \
+                and edges.overpays(bid_now, mb, ma, side):
+            pos["overpay_due"] = time.time() + 1.0  # a real order takes about a second
+        ps = None if p is None else (p if side == "UP" else 1 - p)
+        think(f"hold{pos['id']}", f"Holding paper {side} (bought at {pc(pos['entry'])})"
+              + (f", model now {ps * 100:.0f}%" if ps is not None else "")
+              + ". Sells early if Polymarket US pays more than it's worth.", "info")
         return
     # Dec 15: the market must agree before the model stop sells. Over 37 paper stops, every one that fired with the
     # bid still at 50c+ (0.65, 0.67, 0.95, 0.99 x3) was on the side that went on to win.
@@ -4221,6 +4268,20 @@ async def us_result_task() -> None:
 # ================================================================ EDGES ==
 # Forward paper test of the Dec 29 research (edges.py): PAPER ONLY, its own ledger, no link to any account's trades.
 EDGES: Dict[str, Any] = {"led": None, "err": ""}
+EDGE_BOARD = [
+    ("gap6", "Big gap, 5 minutes", "Main Polymarket is 6+ points ahead of Polymarket US for 3 seconds."),
+    ("gap3", "Gap, 5 minutes", "The same with a gap of 3+ points."),
+    ("gap6x", "Big gap + smart exit", "The same buys as the big gap, but sells early when Polymarket US pays more than the bet is worth."),
+    ("gap3x", "Gap + smart exit", "The same buys as the 3+ point gap, with that early exit."),
+    ("us15", "Gap, 15 minutes", "3+ point gap on Polymarket US's 15-minute rounds."),
+    ("us1h", "Gap, 1 hour", "3+ point gap on Polymarket US's 1-hour rounds."),
+    ("kal5", "Kalshi gap, 5 minutes", "Main Polymarket is 3+ points ahead of Kalshi."),
+    ("kal15", "Kalshi gap, 15 minutes", "The same on Kalshi's 15-minute rounds."),
+    ("arb5s", "Both sides, 5 minutes", "Up on one exchange and Down on the other for 99¢ or less after fees."),
+    ("arb15s", "Both sides, 15 minutes", "The same on 15-minute rounds."),
+    ("snap_wkend", "Weekend snap-back", "After a breakout or 5 candles the same way, bets on a reversal. 15 minutes, weekends."),
+    ("snap_wkday", "Weekday snap-back", "The same on weekdays, for comparison."),
+]
 
 
 def _edge_quotes(ws: int) -> Tuple[Any, Any, Any, Any]:
@@ -4237,6 +4298,7 @@ async def edges_gap_task() -> None:
     EDGES["led"] = EDGES["led"] or edges.Ledger(DATA_DIR / "edges.json")
     led, rules = EDGES["led"], {k: edges.GapRule(v) for k, v in edges.GAPS.items()}
     first_ws = st["window_start"]  # joined late: start with the next round
+    twin: Dict[str, Dict[str, Any]] = {}
     while True:
         await asyncio.sleep(0.25)
         try:
@@ -4244,6 +4306,23 @@ async def edges_gap_task() -> None:
             if not ws or ws == first_ws or not 0 <= now - ws < WINDOW:
                 continue
             quotes, slug = _edge_quotes(ws), "cpc-" + us_event_slug(ws)
+            for name, w in list(twin.items()):  # the twins sell when US overpays; the order lands a second later
+                row, side = w["row"], w["row"]["side"]
+                if w["ws"] != ws or "won" in row:
+                    twin.pop(name)
+                    continue
+                if w["due"]:
+                    if now >= w["due"]:
+                        got = us_depth_px(side, "sell", edges.STAKE / row["px"], ws)
+                        w["due"] = None
+                        if got and quotes[0] is not None and now - ws < WINDOW - 2:
+                            led.sell(row, got[0])
+                            print(f"EDGES {name}: sold {side} at {got[0]:.3f}, bought {row['px']:.3f}, "
+                                  f"${row['pnl']:+.2f} {slug}", flush=True)
+                    continue
+                bid = quotes[0] if side == "UP" else (1 - quotes[1] if quotes[1] is not None else None)
+                if now - ws < WINDOW - 4 and edges.overpays(bid, quotes[2], quotes[3], side):
+                    w["due"] = now + 1.0
             for name, rule in rules.items():
                 d = rule.step(ws, now, *quotes)
                 if not d or led.has(name, slug):
@@ -4253,6 +4332,8 @@ async def edges_gap_task() -> None:
                     print(f"EDGES {name}: missed {d['side']} on {slug}: wanted {d['seen']:.2f}, book {r}", flush=True)
                     continue
                 led.add(name, slug, ws + WINDOW, d["side"], r[0], gap=d["gap"], t=int(now - ws))
+                twin[edges.TWINS[name]] = {"row": led.add(edges.TWINS[name], slug, ws + WINDOW, d["side"], r[0],
+                                                          gap=d["gap"], t=int(now - ws)), "ws": ws, "due": None}
                 print(f"EDGES {name}: paper buy {d['side']} at {r[0]:.3f} (gap {d['gap'] * 100:.1f} pts) {slug}", flush=True)
         except asyncio.CancelledError:
             raise
@@ -4521,7 +4602,10 @@ async def web_kal_task() -> None:
                     WEB["err"] = f"kalshi asked us to slow down: every {wait:.0f}s now"
                     break
                 r.raise_for_status()
-                WEB["kal"][f] = {**web.kal_book(r.json()), "ts": asked, "ws": w, "tick": tick}
+                bk = {**web.kal_book(r.json()), "ts": asked, "ws": w, "tick": tick}
+                u = _web_us(f, w, time.time())  # the US book at this same moment, for the both-sides rule
+                bk["us"] = {"UP": list(u["UP"]), "DOWN": list(u["DOWN"])} if u else None
+                WEB["kal"][f] = bk
                 wait = max(1.0, wait * 0.98)
             except asyncio.CancelledError:
                 raise
@@ -4596,16 +4680,19 @@ async def web_task() -> None:
                     led.add(name, ws + secs, [[venue, slug, d["side"], round(px, 4)]], n, gap=d["gap"], t=int(now - ws))
                     print(f"WEB {name}: paper buy {d['side']} at {px:.3f} (gap {d['gap'] * 100:.1f} pts) {slug}", flush=True)
                 for name, f in web.ARB_RULES.items():
-                    if f != frame or not us or not k or not 5 <= now - ws <= secs - 10:
+                    if f != frame or not k or not k.get("us") or not 5 <= now - ws <= secs - 10:
                         continue
-                    lows = [us["UP"][0][0] + k["DOWN"][0][0]] if us["UP"] and k["DOWN"] else []
-                    lows += [k["UP"][0][0] + us["DOWN"][0][0]] if k["UP"] and us["DOWN"] else []
-                    if lows:
-                        WEB["low"][frame] = min(WEB["low"].get(frame, 9.0), min(lows))
-                    d = arbs[name].step(ws, now, us, k)
+                    if arbs[name].stamp != k["ts"]:
+                        best = web.pair_cost(k["us"], k)
+                        if best:
+                            lo = WEB["low"].setdefault(frame, {"cheapest_after_fees": 9.0, "looks": 0, "locks": 0})
+                            lo["cheapest_after_fees"] = min(lo["cheapest_after_fees"], best[0])
+                            lo["looks"] += 1
+                            lo["locks"] += best[0] <= web.ARB_MAX
+                    d = arbs[name].step(ws, k)
                     if not d or led.has(name, ws + secs):
                         continue
-                    bk = {"us": us, "kal": k}
+                    bk = {"us": k["us"], "kal": k}
                     n = web.STAKE * 2
                     a, b = edges.walk(bk[d["up_at"]]["UP"], n), edges.walk(bk[d["dn_at"]]["DOWN"], n)
                     if a is None or b is None:
@@ -4636,7 +4723,7 @@ async def web_task() -> None:
                             print(f"WEB {r['rule']}: ${r['pnl']:+.2f} {slug}", flush=True)
             if now - said > 3600:
                 said = now
-                print("WEB report " + json.dumps({"rules": web.report(led.rows), "cheapest_pair_before_fees": WEB["low"],
+                print("WEB report " + json.dumps({"rules": web.report(led.rows), "pairs": WEB["low"],
                                                   "err": WEB["err"]}), flush=True)
                 WEB["low"], WEB["err"] = {}, ""
         except asyncio.CancelledError:
@@ -5811,9 +5898,13 @@ async def favs_view(x_admin_token: str = Header(default="")):
 async def edges_view(x_admin_token: str = Header(default="")):
     """Owner only: the forward paper test of the Dec 29 research rules (edges.py)."""
     require_auth(x_admin_token)
-    rows = EDGES["led"].rows if EDGES["led"] else []
-    return {"report": edges.report(rows), "recent": rows[-50:], "error": EDGES["err"],
-            "web": web.report(WEB["led"].rows) if WEB["led"] else {}, "web_error": WEB["err"]}
+    rows, wrows = EDGES["led"].rows if EDGES["led"] else [], WEB["led"].rows if WEB["led"] else []
+    e, w = edges.report(rows), web.report(wrows)
+    return {"report": e, "recent": rows[-50:], "error": EDGES["err"], "web": w, "web_error": WEB["err"], "need": edges.NEED,
+            "board": [{"rule": k, "name": n, "what": x, "verdict": edges.verdict(s), "n": s.get("n", 0),
+                       "won": s["won"] if "won" in s else round(s.get("win_rate", 0) * s.get("n", 0) / 100),
+                       "open": s.get("open", 0), "pnl": s.get("pnl", 0.0), "staked": s.get("staked", 0.0)}
+                      for k, n, x in EDGE_BOARD for s in [{**e, **w}.get(k, {})]]}
 
 
 @app.post("/favs/settings")

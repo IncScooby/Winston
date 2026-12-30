@@ -5,9 +5,10 @@ Rules were fixed on Dec 30 2026 BEFORE any of these trades happened. Don't tune 
 
   us15 / us1h   the gap3 rule on Polymarket US's 15-minute and 1-hour rounds: main Polymarket 3+ pts above the US ask for 3 s.
   kal5 / kal15  the same, buying on Kalshi's 5- and 15-minute rounds.
-  arb5 / arb15  Up on one of Polymarket US / Kalshi plus Down on the other, when both together cost 99c or less after fees.
+  arb5s / arb15s  (Dec 30, replaces arb5 / arb15) Up on one of Polymarket US / Kalshi plus Down on the other, when both together cost 99c or less after fees.
                 Both settle on the same number (60-second BRTI averages), so one side always pays $1. The risk is the fill:
-                the second leg can move first. Seen twice in a row, filled at least a second later at whatever it costs then.
+                the second leg can move first. Both books are read at the same moment (the US book is copied when Kalshi's
+                arrives); a lock seen once is filled on the next pair of books, about a second later, at whatever it costs.
 
 Main Polymarket settles on Chainlink's 60-second average, not BRTI: close, but not the same number.
 Fees per contract: Polymarket US 0.0695 p(1-p) (API rate), Kalshi 0.07 p(1-p) rounded up to the cent per order.
@@ -30,7 +31,8 @@ ARB_MAX = 0.99
 STAKE = 5.0
 KAL_SERIES = {"5m": "KXBTC5M", "15m": "KXBTC15M"}
 GAP_RULES = {"us15": ("us", "15m"), "us1h": ("us", "1h"), "kal5": ("kal", "5m"), "kal15": ("kal", "15m")}
-ARB_RULES = {"arb5": "5m", "arb15": "15m"}
+ARB_RULES = {"arb5s": "5m", "arb15s": "15m"}
+RETIRED = ("arb5", "arb15")  # Dec 30: compared a live US price with a Kalshi book up to 3 s old, so its cheap pairs weren't real
 ET = ZoneInfo("America/New_York")
 
 
@@ -64,42 +66,36 @@ class Gap(edges.GapRule):
         self.t_to = FRAMES[frame] - 20
 
 
+def pair_cost(us: Dict[str, Any], kal: Dict[str, Any], n: float = 10.0) -> Optional[Tuple[float, str, str]]:
+    """Cheapest all-in cost of $1 for sure: (cost per contract after fees, where to buy Up, where to buy Down)."""
+    out = []
+    for up_at, u, dn_at, d in (("us", us, "kal", kal), ("kal", kal, "us", us)):
+        if u["UP"] and d["DOWN"]:
+            a, b = u["UP"][0][0], d["DOWN"][0][0]
+            out.append((round(a + b + (fee(up_at, a, n) + fee(dn_at, b, n)) / n, 4), up_at, dn_at))
+    return min(out) if out else None
+
+
 class Arb:
-    """Two sightings in a row of a lock at ARB_MAX or less, then the order goes out a second later."""
+    """A lock at ARB_MAX or less in one pair of same-moment books is filled on the next pair, whatever it costs then."""
 
     def __init__(self) -> None:
-        self.ws, self.seen, self.key, self.stamp, self.due, self.done = None, 0, None, None, None, False
+        self.ws, self.stamp, self.due, self.done = None, None, None, False
 
-    def step(self, ws: int, now: float, us: Dict[str, Any], kal: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def step(self, ws: int, kal: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """kal["us"] is the US book copied when this Kalshi book arrived."""
         if ws != self.ws:
             self.__init__()
             self.ws = ws
-        if self.done:
-            return None
-        if self.due:
-            if kal["ts"] < self.due["at"]:  # fill on a Kalshi book fetched after the order would have arrived
-                return None
-            d, self.due, self.done = self.due, None, True
-            return d
-        if kal["ts"] == self.stamp:  # the same Kalshi book twice is one sighting
+        if self.done or kal["ts"] == self.stamp or not kal.get("us"):
             return None
         self.stamp = kal["ts"]
-        best = None
-        for up_at, u, dn_at, d in (("us", us, "kal", kal), ("kal", kal, "us", us)):
-            if u["UP"] and d["DOWN"]:
-                a, b = u["UP"][0][0], d["DOWN"][0][0]
-                n = 10.0
-                cost = a + b + (fee(up_at, a, n) + fee(dn_at, b, n)) / n
-                if best is None or cost < best[0]:
-                    best = (cost, up_at, dn_at)
-        if best is None or best[0] > ARB_MAX:
-            self.seen, self.key = 0, None
-            return None
-        key = best[1:]
-        self.seen = self.seen + 1 if key == self.key else 1
-        self.key = key
-        if self.seen >= 2:
-            self.due = {"up_at": key[0], "dn_at": key[1], "seen": round(best[0], 4), "at": now + 1.0}
+        if self.due:
+            d, self.due, self.done = self.due, None, True
+            return d
+        best = pair_cost(kal["us"], kal)
+        if best and best[0] <= ARB_MAX:
+            self.due = {"up_at": best[1], "dn_at": best[2], "seen": best[0]}
         return None
 
 
@@ -160,5 +156,6 @@ def report(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         out[name] = {"n": n, "open": len(a) - n, "won": sum(x > 0 for x in d), "net_cents": round(m, 2),
                      "t": round(m / sd * math.sqrt(n), 2) if sd else 0.0,
                      "halves": [round(sum(d[:h]) / h, 2) if h else 0.0, round(sum(d[h:]) / (n - h), 2)],
-                     "pnl": round(sum(r["pnl"] for r in a if "pnl" in r), 2)}
+                     "pnl": round(sum(r["pnl"] for r in a if "pnl" in r), 2),
+                     "staked": round(sum(r["cost"] for r in a if "pnl" in r), 2)}
     return out

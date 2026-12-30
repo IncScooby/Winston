@@ -37,6 +37,20 @@ def fee(p: float, k: float = FEE) -> float:
     return k * p * (1 - p)
 
 
+TWINS = {"gap3": "gap3x", "gap6": "gap6x"}  # Dec 30: the same buys, but with the smart exit below
+OVERPAY = 0.04
+
+
+def overpays(bid: Optional[float], mb: Optional[float], ma: Optional[float], side: str) -> bool:
+    """The smart exit: Polymarket US would pay 4+ points more than the main site says this side is worth, after the
+    sell fee. Replayed on Dec 23-26: +2.1% per dollar vs holding on Winston's own trades with much smaller swings and
+    +4.9% on gap6, but -5% on gap3; none beyond luck yet. Every fixed price stop did worse than holding on the gap trades."""
+    if bid is None or not 0 < bid < 1 or not ok_book(mb, ma):
+        return False
+    m = (mb + ma) / 2
+    return bid - fee(bid) - (m if side == "UP" else 1 - m) >= OVERPAY - 1e-9
+
+
 def ok_book(b: Optional[float], a: Optional[float], wide: float = MAX_SPREAD) -> bool:
     return b is not None and a is not None and 0 < b <= a < 1 and a - b <= wide + 1e-9
 
@@ -147,6 +161,15 @@ class Ledger:
     def due(self, now: float) -> List[str]:
         return sorted({r["slug"] for r in self.rows if "won" not in r and r["end"] + 45 <= now <= r["end"] + 4 * 86400})
 
+    def sell(self, r: Dict[str, Any], px: float) -> None:
+        """Sold before the end: the sell pays a fee too."""
+        n = STAKE / r["px"]
+        r.update(sold=round(px, 4), out=round(px - fee(px), 5), won=px - fee(px) > r["px"] + fee(r["px"]))
+        r["pnl"] = round(n * (r["out"] - r["px"] - fee(r["px"])), 4)
+        k = FEE * (1 - REBATE)
+        r["pnl_rebate"] = round(n * (px - fee(px, k) - r["px"] - fee(r["px"], k)), 4)
+        self.save()
+
     def settle(self, slug: str, up_won: bool) -> List[Dict[str, Any]]:
         out = []
         for r in self.rows:
@@ -166,7 +189,7 @@ def score(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     n = len(d)
     if not n:
         return {"n": 0, "open": len(rows)}
-    c = [(float(r["won"]) - r["px"] - fee(r["px"])) * 100 for r in d]
+    c = [(r.get("out", float(r["won"])) - r["px"] - fee(r["px"])) * 100 for r in d]
     m = sum(c) / n
     sd = math.sqrt(sum((x - m) ** 2 for x in c) / (n - 1)) if n > 1 else 0.0
     h = n // 2
@@ -176,9 +199,20 @@ def score(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             "avg_paid": round(sum(r["px"] for r in d) / n * 100, 1), "net_cents": round(m, 2), "t": round(t, 2),
             "halves": [round(first, 2), round(second, 2)], "pnl": round(sum(r["pnl"] for r in d), 2),
             "pnl_rebate": round(sum(r["pnl_rebate"] for r in d), 2),
+            "staked": round(n * STAKE, 2),
             "passed": n >= NEED and t >= 2.0 and first > 0 and second > 0}
 
 
+def verdict(s: Dict[str, Any]) -> str:
+    """Plain words for a rule's score. The bar was fixed before the test: 300 bets, up in both halves, t of 2 or more."""
+    n, t = s.get("n", 0), s.get("t", 0.0)
+    if n >= NEED:
+        return "Passed" if t >= 2.0 and min(s["halves"]) > 0 and s["pnl"] > 0 else "Did not pass"
+    if n >= 100 and t <= -1.5:
+        return "Failing"
+    return "Too early to tell" if n < 100 else "Still testing"
+
+
 def report(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    names = [*GAPS, "snap_wkend", "snap_wkday"]
+    names = [*GAPS, *TWINS.values(), "snap_wkend", "snap_wkday"]
     return {k: score([r for r in rows if r["rule"] == k]) for k in names}

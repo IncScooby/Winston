@@ -23,4 +23,10 @@ b={"marketData":{"bids":[{"px":{"value":"0.48"},"qty":"5"},{"px":{"value":"0.47"
 assert E.side_levels(b,"DOWN")==[(.52,5.0),(.53,50.0)] and abs(E.walk(E.side_levels(b,"DOWN"),10)-.525)<1e-9 and E.walk([(.5,1)],5) is None
 L=E.Ledger(Path(tempfile.mkdtemp())/"e.json");L.add("gap3","s",1000,"DOWN",.5);assert L.has("gap3","s") and L.due(1050)==["s"]
 r=L.settle("s",False)[0];assert r["won"] and abs(r["pnl"]-10*(.5-.0695*.25))<1e-3 and L.due(1050)==[] and E.report(L.rows)["gap3"]["n"]==1
+assert E.overpays(.50,.42,.43,"UP") and not E.overpays(.50,.45,.46,"UP") and E.overpays(.50,.57,.58,"DOWN") and not E.overpays(.5,None,None,"UP")
+L=E.Ledger(Path(tempfile.mkdtemp())/"x.json");q=L.add("gap6x","s",1000,"UP",.5);L.sell(q,.3);assert not q["won"] and abs(q["pnl"]-10*(.3-.0695*.21-.5-.0695*.25))<1e-3 and L.settle("s",True)==[]
+s=E.report(L.rows)["gap6x"];assert s["n"]==1 and abs(s["net_cents"]+23.2)<.05,s
+V=E.verdict
+assert V({"n":20,"t":5})=="Too early to tell" and V({"n":150,"t":-2})=="Failing" and V({"n":150,"t":1})=="Still testing"
+assert V({"n":300,"t":2.5,"halves":[1,1],"pnl":9})=="Passed" and V({"n":300,"t":2.5,"halves":[4,-1],"pnl":9})=="Did not pass"
 print("edges tests ok")
