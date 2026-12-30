@@ -41,14 +41,41 @@ TWINS = {"gap3": "gap3x", "gap6": "gap6x"}  # Dec 30: the same buys, but with th
 OVERPAY = 0.04
 
 
-def overpays(bid: Optional[float], mb: Optional[float], ma: Optional[float], side: str) -> bool:
+# The brain (Dec 30): win chance from both sites' prices, weights learned on Dec 23-26 (861 rounds) and then frozen.
+# It says: believe the main site almost fully, and lean slightly further the way both already point. Bigger models
+# (20 signals, boosted trees) did worse than the price itself. With buys docked 5c and sells 4c for real fills, the
+# 7-point edge with a 6-point early exit made +8.7c a contract on Dec 23-26 (178 bets, t 3.5) and +5.0c on Dec 29-30,
+# which it had never seen (41 bets, t 0.9). At 2-3 s of delay most of it is gone. About a dozen settings were tried.
+BRAIN_US, BRAIN_GAP, BRAIN_EDGE, BRAIN_OUT = 1.09, 0.96, 0.07, 0.06
+BRAINS = {"brain": 1.0, "brainfast": 0.3}  # seconds until an order lands
+
+
+def brain_p(ub: Optional[float], ua: Optional[float], mb: Optional[float], ma: Optional[float]) -> Optional[float]:
+    if not (ok_book(ub, ua, 0.04) and ok_book(mb, ma, 0.04)):
+        return None
+    lg = lambda p: math.log(min(0.99, max(0.01, p)) / (1 - min(0.99, max(0.01, p))))  # noqa: E731
+    u, m = lg((ub + ua) / 2), lg((mb + ma) / 2)
+    return 1 / (1 + math.exp(-(BRAIN_US * u + BRAIN_GAP * (m - u))))
+
+
+def brain_pick(ub, ua, mb, ma) -> Optional[Dict[str, Any]]:
+    """The better side and its edge after the fee: {side, p, ask, edge}. None when either book can't be trusted."""
+    p = brain_p(ub, ua, mb, ma)
+    if p is None:
+        return None
+    up, dn = p - ua - fee(ua), (1 - p) - (1 - ub) - fee(1 - ub)
+    return {"side": "UP", "p": p, "ask": ua, "edge": up} if up >= dn else \
+        {"side": "DOWN", "p": 1 - p, "ask": round(1 - ub, 4), "edge": dn}
+
+
+def overpays(bid: Optional[float], mb: Optional[float], ma: Optional[float], side: str, need: float = 0.04) -> bool:
     """The smart exit: Polymarket US would pay 4+ points more than the main site says this side is worth, after the
     sell fee. Replayed on Dec 23-26: +2.1% per dollar vs holding on Winston's own trades with much smaller swings and
     +4.9% on gap6, but -5% on gap3; none beyond luck yet. Every fixed price stop did worse than holding on the gap trades."""
     if bid is None or not 0 < bid < 1 or not ok_book(mb, ma):
         return False
     m = (mb + ma) / 2
-    return bid - fee(bid) - (m if side == "UP" else 1 - m) >= OVERPAY - 1e-9
+    return bid - fee(bid) - (m if side == "UP" else 1 - m) >= need - 1e-9
 
 
 def ok_book(b: Optional[float], a: Optional[float], wide: float = MAX_SPREAD) -> bool:
@@ -96,6 +123,29 @@ class GapRule:
             ask = ua if side == "UP" else 1 - ub
             self.due = {"side": side, "limit": round(ask + SLIP, 4), "gap": round(g, 4), "at": now + DELAY_SEC,
                         "seen": round(ask, 4)}
+        return None
+
+
+class BrainRule:
+    """Buys once a round when the brain sees BRAIN_EDGE or more after the fee; the order lands `delay` seconds later."""
+
+    def __init__(self, delay: float):
+        self.delay, self.ws, self.due, self.done = delay, None, None, False
+
+    def step(self, ws: int, now: float, ub, ua, mb, ma) -> Optional[Dict[str, Any]]:
+        if ws != self.ws:
+            self.ws, self.due, self.done = ws, None, False
+        if self.done:
+            return None
+        if self.due:
+            if now < self.due["at"]:
+                return None
+            d, self.due, self.done = self.due, None, True
+            return d
+        d = brain_pick(ub, ua, mb, ma) if 12 <= now - ws <= 284 else None
+        if d and d["edge"] >= BRAIN_EDGE - 1e-9:
+            self.due = {"side": d["side"], "seen": round(d["ask"], 4), "limit": round(d["ask"] + SLIP, 4),
+                        "gap": round(d["edge"], 4), "at": now + self.delay}
         return None
 
 
@@ -214,5 +264,5 @@ def verdict(s: Dict[str, Any]) -> str:
 
 
 def report(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    names = [*GAPS, *TWINS.values(), "snap_wkend", "snap_wkday"]
+    names = [*BRAINS, *GAPS, *TWINS.values(), "snap_wkend", "snap_wkday"]
     return {k: score([r for r in rows if r["rule"] == k]) for k in names}

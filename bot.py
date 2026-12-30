@@ -2488,7 +2488,7 @@ async def hold_consider(elapsed: float, ws: int) -> None:
     def skip(why: str) -> None:
         R["last"] = {"t": t, "ok": False, "why": why}
         R["run"] = (None, 0, t)
-        think(f"hold:{why[:24]}", f"{'Live' if cfg['live_trading'] else 'Paper'} (hold to the end): waiting. {why}.", "wait")
+        think(f"hold:{why[:24]}", f"{'Live (hold to the end)' if cfg['live_trading'] else 'Paper (brain)'}: waiting. {why}.", "wait")
 
     if cfg["paused"]:
         return skip("paused")
@@ -2500,12 +2500,32 @@ async def hold_consider(elapsed: float, ws: int) -> None:
         return skip("BTC feed is stale")
     if now - st["us_ws_alive"] > c["max_book_age"]:
         return skip("Polymarket US order book stream is stale")
+    brain = None
+    if not live:  # Dec 30: the brain runs the paper account (the old rule lost $1,390 over 2,000 paper trades)
+        pend = R.get("brain")
+        if not pend:
+            b = edges.brain_pick(*_edge_quotes(ws)) if 12 <= t <= 284 else None
+            if b is None:
+                return skip("brain needs live prices from both sites" if 12 <= t <= 284 else "too early or late in the round")
+            if b["edge"] < edges.BRAIN_EDGE:
+                return skip(f"brain sees {b['edge'] * 100:+.1f} pts on {b['side']} after the fee, needs {edges.BRAIN_EDGE * 100:.0f}")
+            R["brain"], R["run"] = {**b, "at": now + 1.0}, (None, 0, t)  # a real order takes about a second
+            return
+        if now < pend["at"]:
+            return
+        r = us_depth_px(pend["side"], "buy", stake / pend["ask"], ws)
+        if r is None or r[0] > pend["ask"] + edges.SLIP:
+            R["done"] = True
+            think(f"hold:miss{ws}", f"Paper (brain): the price jumped before the {pend['side']} order could land. Skipping this round.", "wait")
+            return
+        brain = {"ok": True, "side": pend["side"], "px": r[0], "p": pend["p"], "edge": pend["edge"], "t": t,
+                 "why": f"brain says {pend['p'] * 100:.0f}% vs {pend['side']} at {r[0]:.2f}: {pend['edge'] * 100:+.1f} pts after the fee"}
     ask = {s_: us_side_now(s_, "buy", ws) for s_ in ("UP", "DOWN")}
 
     def depth(side: str, n: float) -> Optional[float]:
         r = us_depth_px(side, "buy", n, ws)
         return r[0] if r else None
-    d = ushold.decide(c, t, hold_model(ws, elapsed), ask, depth, stake, hold_terry())
+    d = brain or ushold.decide(c, t, hold_model(ws, elapsed), ask, depth, stake, hold_terry())
     d["t"] = t
     R["last"] = d
     if not d["ok"]:
@@ -2515,7 +2535,7 @@ async def hold_consider(elapsed: float, ws: int) -> None:
     side, n, _ = R["run"]
     n = n + 1 if side == d["side"] else 1
     R["run"] = (d["side"], n, t)
-    if n < c["confirm_sec"]:
+    if not brain and n < c["confirm_sec"]:
         return
     bid = us_side_now(d["side"], "sell", ws)
     if not live and d["px"] is not None:  # paper pays what the stake really costs through the US book
@@ -2523,7 +2543,7 @@ async def hold_consider(elapsed: float, ws: int) -> None:
     quote = {"up": ask["UP"] or 0.5, "down": ask["DOWN"] or 0.5, "up_ask": ask["UP"], "down_ask": ask["DOWN"],
              "up_bid": us_side_now("UP", "sell", ws), "down_bid": us_side_now("DOWN", "sell", ws),
              "source": "polymarket-us"}
-    why = f"Hold to the end ({ushold.PROFILES[c['profile']]['label']}): {d['why']}." + (f" Stake {cap_why}." if cap_why else "")
+    why = f"{'Brain' if brain else 'Hold to the end (' + ushold.PROFILES[c['profile']]['label'] + ')'}: {d['why']}." + (f" Stake {cap_why}." if cap_why else "")
     try:
         await open_position(d["side"], quote, manual=False, confidence=None, move_pct=st["last_move"] or 0.0,
                             stake=stake, why=why)
@@ -2572,7 +2592,7 @@ async def hold_manage(elapsed: float, ws: int) -> None:
                 await close_position(bid_now, "got out early: Polymarket US paid more than it was worth")
                 return
         elif not due and elapsed < WINDOW - 5 and time.time() - pos.get("opened_at", 0) >= 1 \
-                and edges.overpays(bid_now, mb, ma, side):
+                and edges.overpays(bid_now, mb, ma, side, edges.BRAIN_OUT):
             pos["overpay_due"] = time.time() + 1.0  # a real order takes about a second
         ps = None if p is None else (p if side == "UP" else 1 - p)
         think(f"hold{pos['id']}", f"Holding paper {side} (bought at {pc(pos['entry'])})"
@@ -4116,7 +4136,9 @@ async def us_check_task() -> None:
         slug = "cpc-" + us_event_slug(ws)
         before = dict(st["us_book"].get(slug) or {})
         try:
+            t_ask = time.time()
             rest = await asyncio.to_thread(lambda: _book_top(to_plain(market_client().markets.book(slug))))
+            trip = (time.time() - t_ask) * 1000
         except Exception as e:  # noqa: BLE001
             print(f"USCHK {slug}: REST book failed: {describe_exc(e)[:160]}", flush=True)
             continue
@@ -4124,7 +4146,7 @@ async def us_check_task() -> None:
         age = round(time.time() - before["ts"], 1) if before.get("ts") else None
         print(f"USCHK +{int(time.time() - ws)}s: stream bid {before.get('bid')} ask {before.get('ask')} ({age}s old; "
               f"last update had {(st.get('us_ws_last') or {}).get(slug)} bid/ask levels) -> after the fetch "
-              f"{after.get('bid')}/{after.get('ask')} | REST full book bid {rest[0]} ask {rest[1]}", flush=True)
+              f"{after.get('bid')}/{after.get('ask')} | REST full book bid {rest[0]} ask {rest[1]} in {trip:.0f} ms", flush=True)
 
 
 US_RES_FILE = DATA_DIR / "us_results.jsonl"  # one line per round: the exchange's own result, for the US lab
@@ -4269,6 +4291,8 @@ async def us_result_task() -> None:
 # Forward paper test of the Dec 29 research (edges.py): PAPER ONLY, its own ledger, no link to any account's trades.
 EDGES: Dict[str, Any] = {"led": None, "err": ""}
 EDGE_BOARD = [
+    ("brain", "Winston's brain", "Weighs both sites' prices, buys when it sees a 7+ point edge after fees, gets out early when overpaid."),
+    ("brainfast", "Brain, faster orders", "The same, if orders landed in 0.3 seconds instead of 1."),
     ("gap6", "Big gap, 5 minutes", "Main Polymarket is 6+ points ahead of Polymarket US for 3 seconds."),
     ("gap3", "Gap, 5 minutes", "The same with a gap of 3+ points."),
     ("gap6x", "Big gap + smart exit", "The same buys as the big gap, but sells early when Polymarket US pays more than the bet is worth."),
@@ -4297,6 +4321,7 @@ async def edges_gap_task() -> None:
     await asyncio.sleep(60)
     EDGES["led"] = EDGES["led"] or edges.Ledger(DATA_DIR / "edges.json")
     led, rules = EDGES["led"], {k: edges.GapRule(v) for k, v in edges.GAPS.items()}
+    rules.update({k: edges.BrainRule(v) for k, v in edges.BRAINS.items()})
     first_ws = st["window_start"]  # joined late: start with the next round
     twin: Dict[str, Dict[str, Any]] = {}
     while True:
@@ -4321,8 +4346,8 @@ async def edges_gap_task() -> None:
                                   f"${row['pnl']:+.2f} {slug}", flush=True)
                     continue
                 bid = quotes[0] if side == "UP" else (1 - quotes[1] if quotes[1] is not None else None)
-                if now - ws < WINDOW - 4 and edges.overpays(bid, quotes[2], quotes[3], side):
-                    w["due"] = now + 1.0
+                if now - ws < WINDOW - 4 and edges.overpays(bid, quotes[2], quotes[3], side, w["need"]):
+                    w["due"] = now + w["wait"]
             for name, rule in rules.items():
                 d = rule.step(ws, now, *quotes)
                 if not d or led.has(name, slug):
@@ -4331,9 +4356,13 @@ async def edges_gap_task() -> None:
                 if r is None or not edges.PX_LO <= r[0] <= edges.PX_HI or r[0] > d["limit"]:
                     print(f"EDGES {name}: missed {d['side']} on {slug}: wanted {d['seen']:.2f}, book {r}", flush=True)
                     continue
-                led.add(name, slug, ws + WINDOW, d["side"], r[0], gap=d["gap"], t=int(now - ws))
-                twin[edges.TWINS[name]] = {"row": led.add(edges.TWINS[name], slug, ws + WINDOW, d["side"], r[0],
-                                                          gap=d["gap"], t=int(now - ws)), "ws": ws, "due": None}
+                row = led.add(name, slug, ws + WINDOW, d["side"], r[0], gap=d["gap"], t=int(now - ws))
+                if name in edges.BRAINS:  # the brain's own trades use the early exit
+                    twin[name] = {"row": row, "ws": ws, "due": None, "need": edges.BRAIN_OUT, "wait": edges.BRAINS[name]}
+                else:
+                    twin[edges.TWINS[name]] = {"row": led.add(edges.TWINS[name], slug, ws + WINDOW, d["side"], r[0],
+                                                              gap=d["gap"], t=int(now - ws)),
+                                               "ws": ws, "due": None, "need": edges.OVERPAY, "wait": 1.0}
                 print(f"EDGES {name}: paper buy {d['side']} at {r[0]:.3f} (gap {d['gap'] * 100:.1f} pts) {slug}", flush=True)
         except asyncio.CancelledError:
             raise

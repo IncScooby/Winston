@@ -26,6 +26,10 @@ r=L.settle("s",False)[0];assert r["won"] and abs(r["pnl"]-10*(.5-.0695*.25))<1e-
 assert E.overpays(.50,.42,.43,"UP") and not E.overpays(.50,.45,.46,"UP") and E.overpays(.50,.57,.58,"DOWN") and not E.overpays(.5,None,None,"UP")
 L=E.Ledger(Path(tempfile.mkdtemp())/"x.json");q=L.add("gap6x","s",1000,"UP",.5);L.sell(q,.3);assert not q["won"] and abs(q["pnl"]-10*(.3-.0695*.21-.5-.0695*.25))<1e-3 and L.settle("s",True)==[]
 s=E.report(L.rows)["gap6x"];assert s["n"]==1 and abs(s["net_cents"]+23.2)<.05,s
+assert abs(E.brain_p(.5,.51,.5,.51)-.505)<.002 and E.brain_p(.5,.6,.5,.51) is None and E.brain_p(.5,.51,.6,.61)>.59
+u=E.brain_pick(.50,.51,.62,.63);d=E.brain_pick(.49,.50,.37,.38);assert u["side"]=="UP" and d["side"]=="DOWN" and abs(u["edge"]-d["edge"])<1e-6 and u["edge"]>.07
+B=E.BrainRule(1.0);q=(.50,.51,.62,.63);assert B.step(1,5,*q) is None and B.due is None and B.step(1,20,*q) is None and B.step(1,20.5,*q) is None
+g=B.step(1,21.1,*q);assert g["side"]=="UP" and g["seen"]==.51 and B.step(1,30,*q) is None and E.BrainRule(1).step(1,20,.5,.51,.55,.56) is None
 V=E.verdict
 assert V({"n":20,"t":5})=="Too early to tell" and V({"n":150,"t":-2})=="Failing" and V({"n":150,"t":1})=="Still testing"
 assert V({"n":300,"t":2.5,"halves":[1,1],"pnl":9})=="Passed" and V({"n":300,"t":2.5,"halves":[4,-1],"pnl":9})=="Did not pass"
