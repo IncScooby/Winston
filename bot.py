@@ -4564,7 +4564,7 @@ async def web_task() -> None:
     await asyncio.sleep(70)
     led = WEB["led"] = web.Ledger(DATA_DIR / "web.json")
     gaps, arbs = {k: web.Gap(f) for k, (_v, f) in web.GAP_RULES.items()}, {k: web.Arb() for k in web.ARB_RULES}
-    said, checked = time.time() - 3300, 0.0
+    said, checked, shown = time.time() - 3300, 0.0, 0
     late = {f: int(time.time() // n * n) for f, n in web.FRAMES.items()}  # joined mid-round: start with the next one
     while True:
         await asyncio.sleep(0.25)
@@ -4617,6 +4617,16 @@ async def web_task() -> None:
                                 t=int(now - ws))
                     print(f"WEB {name}: paper pair Up {d['up_at']} {a:.3f} + Down {d['dn_at']} {b:.3f}, all-in "
                           f"{r['cost'] / n:.3f} (seen {d['seen']:.3f})", flush=True)
+            q = int(now // 900 * 900)
+            if q != shown and now - q > 90:  # once a round: every feed side by side, so a dead one is easy to spot
+                shown = q
+                line = {}
+                for f, secs in web.FRAMES.items():
+                    w = int(now // secs * secs)
+                    u, kb = _web_us(f, w, now) or {}, WEB["kal"].get(f) or {}
+                    line[f] = {"us": [u.get("bid"), u.get("ask")], "main": list(_web_main(f, w, now)),
+                               "kalshi": [kb.get("bid"), kb.get("ask")] if kb.get("ws") == w else None}
+                print("WEB feeds " + json.dumps(line), flush=True)
             if now - checked > 45:
                 checked = now
                 for venue, slug in led.due(now)[:6]:
