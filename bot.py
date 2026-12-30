@@ -57,6 +57,7 @@ import autopsy as A
 import uslab
 import edges
 import ushold
+import web
 import favs
 import strategy as strat
 
@@ -4358,6 +4359,284 @@ async def edges_snap_task() -> None:
 
 
 
+# ================================================================== WEB ==
+# The gap idea on more rounds and venues (web.py): PAPER ONLY, its own ledger. Reads Polymarket US and main Polymarket
+# by stream and Kalshi's public order book once a second (their /markets prices are cached for seconds: never use them).
+WEB: Dict[str, Any] = {"led": None, "us": {}, "main": {}, "kal": {}, "tok": {}, "us_alive": 0.0, "main_alive": 0.0,
+                       "low": {}, "err": ""}
+KAL_API = "https://api.elections.kalshi.com/trade-api/v2/markets/"
+
+
+def _web_slug(frame: str, ws: int) -> str:
+    return ("cpc-" + us_event_slug(ws)).replace("-5m-", f"-{frame}-")
+
+
+def _web_rounds() -> Dict[str, Tuple[str, int]]:
+    """This and the next 15-minute and 1-hour rounds on Polymarket US: slug -> (frame, start)."""
+    now = int(time.time())
+    return {_web_slug(f, w): (f, w) for f in ("15m", "1h") for w in
+            (now // web.FRAMES[f] * web.FRAMES[f], now // web.FRAMES[f] * web.FRAMES[f] + web.FRAMES[f])}
+
+
+async def web_us_task() -> None:
+    await asyncio.sleep(40)
+    while POLY_SDK and os.environ.get("POLYMARKET_KEY_ID"):
+        mws, closed, subs = None, asyncio.Event(), {}
+
+        def on_md(d: Any) -> None:
+            WEB["us_alive"] = time.time()
+            d = to_plain(d)
+            md = d.get("marketData") if isinstance(d, dict) else None
+            if md and md.get("marketSlug"):
+                p = WEB["us"].get(md["marketSlug"]) or {"bids": [], "asks": []}
+                bids = _book_levels(md["bids"], True) if md.get("bids") is not None else p["bids"]
+                asks = _book_levels(md["offers"], False) if md.get("offers") is not None else p["asks"]
+                WEB["us"][md["marketSlug"]] = {
+                    "bids": bids, "asks": asks, "ts": time.time(), "bid": bids[0][0] if bids else None,
+                    "ask": asks[0][0] if asks else None, "UP": asks, "DOWN": [(round(1 - p_, 4), q) for p_, q in bids]}
+
+        def alive(*_a: Any) -> None:
+            WEB["us_alive"] = time.time()
+
+        try:
+            WEB["us"].clear()
+            mws = market_client().ws.markets()
+            mws.on("market_data", on_md)
+            mws.on("heartbeat", alive)
+            mws.on("error", lambda e: None)  # "already subscribed" on a retry is expected
+            mws.on("close", lambda *a: closed.set())
+            await mws.connect()
+            alive()
+            while not closed.is_set() and time.time() - WEB["us_alive"] < 60:
+                want, now = _web_rounds(), time.time()
+                for slug, (_f, w) in want.items():
+                    n, last = subs.get(slug, (0, 0.0))
+                    if n == 0 or (slug not in WEB["us"] and now >= w + 1 and now - last >= 6 and n < 8):
+                        await mws.subscribe(f"web-{slug}-{n}", "SUBSCRIPTION_TYPE_MARKET_DATA", [slug])
+                        subs[slug] = (n + 1, now)
+                for slug in [x for x in subs if x not in want]:
+                    for i in range(subs.pop(slug)[0]):
+                        await mws.unsubscribe(f"web-{slug}-{i}")
+                    WEB["us"].pop(slug, None)
+                await asyncio.sleep(1)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            WEB["err"] = "us stream: " + describe_exc(e)[:160]
+        finally:
+            if mws is not None:
+                try:
+                    await mws.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        await asyncio.sleep(10)
+
+
+def _web_token(frame: str, ws: int) -> Optional[str]:
+    r = requests.get("https://gamma-api.polymarket.com/events", params={"slug": f"btc-updown-{frame}-{ws}"}, timeout=8)
+    r.raise_for_status()
+    d = r.json()
+    m = d[0]["markets"][0] if d else {}
+    outs, ids = json.loads(m.get("outcomes") or "[]"), json.loads(m.get("clobTokenIds") or "[]")
+    return next((t for o, t in zip(outs, ids) if str(o).lower() == "up"), None)
+
+
+async def web_main_task() -> None:
+    """Main Polymarket's Up price for the 15-minute and 1-hour rounds, by stream."""
+    await asyncio.sleep(45)
+    while True:
+        helper = None
+        try:
+            async with websockets.connect(PM_WS_URL, ping_interval=None, max_size=2 ** 22) as ws:
+                WEB["main"].clear()
+                sub: set = set()
+
+                async def keep() -> None:
+                    beat = 0
+                    while True:
+                        want = set(_web_rounds().values())
+                        for k in want - set(WEB["tok"]):
+                            try:
+                                t = await asyncio.to_thread(_web_token, *k)
+                            except Exception:  # noqa: BLE001
+                                t = None
+                            if t:
+                                WEB["tok"][k] = t
+                        for k in [k for k in WEB["tok"] if k not in want]:
+                            old = WEB["tok"].pop(k)
+                            WEB["main"].pop(old, None)
+                            if old in sub:
+                                sub.discard(old)
+                                await ws.send(json.dumps({"assets_ids": [old], "operation": "unsubscribe"}))
+                        fresh = sorted(set(WEB["tok"].values()) - sub)
+                        if fresh:
+                            await ws.send(json.dumps({"assets_ids": fresh, "operation": "subscribe"} if sub
+                                                     else {"assets_ids": fresh, "type": "market"}))
+                            sub.update(fresh)
+                        beat += 1
+                        if beat % 3 == 0:
+                            await ws.send("PING")
+                        await asyncio.sleep(3)
+
+                helper = asyncio.create_task(keep())
+                async for raw in ws:
+                    if raw in ("PONG", b"PONG"):
+                        continue
+                    WEB["main_alive"] = time.time()
+                    data = json.loads(raw)
+                    for m in (data if isinstance(data, list) else [data]):
+                        if not isinstance(m, dict):
+                            continue
+                        if m.get("event_type") == "book":
+                            b = [float(x["price"]) for x in m.get("bids", []) if float(x.get("size", 0)) > 0]
+                            a = [float(x["price"]) for x in m.get("asks", []) if float(x.get("size", 0)) > 0]
+                            WEB["main"][m.get("asset_id")] = (max(b) if b else None, min(a) if a else None)
+                        elif m.get("event_type") == "price_change":
+                            for c in m.get("price_changes", []):
+                                WEB["main"][c.get("asset_id")] = (_f(c.get("best_bid")), _f(c.get("best_ask")))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            WEB["err"] = "main stream: " + describe_exc(e)[:160]
+        finally:
+            if helper:
+                helper.cancel()
+        await asyncio.sleep(10)
+
+
+async def web_kal_task() -> None:
+    """Kalshi's live order book for the current 5- and 15-minute rounds, about once a second each. No key needed."""
+    await asyncio.sleep(50)
+    s, wait = requests.Session(), 1.0
+    while True:
+        t0 = time.time()
+        for f in web.KAL_SERIES:
+            w = int(t0 // web.FRAMES[f] * web.FRAMES[f])
+            tick = web.kal_ticker(f, w)
+            try:
+                asked = time.time()
+                r = await asyncio.to_thread(lambda: s.get(KAL_API + tick + "/orderbook", params={"depth": 10}, timeout=4))
+                if r.status_code == 429:
+                    wait = min(20.0, wait * 2)
+                    WEB["err"] = f"kalshi asked us to slow down: every {wait:.0f}s now"
+                    break
+                r.raise_for_status()
+                WEB["kal"][f] = {**web.kal_book(r.json()), "ts": asked, "ws": w, "tick": tick}
+                wait = max(1.0, wait * 0.98)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                WEB["err"] = "kalshi: " + describe_exc(e)[:160]
+        await asyncio.sleep(max(0.2, wait - (time.time() - t0)))
+
+
+def _web_us(frame: str, ws: int, now: float) -> Optional[Dict[str, Any]]:
+    """Polymarket US's live book for a round, in the same shape as Kalshi's."""
+    if st["us_long_is"] != "UP":
+        return None
+    if frame != "5m":
+        return WEB["us"].get(_web_slug(frame, ws)) if now - WEB["us_alive"] < 3 else None
+    b = st["us_book"].get("cpc-" + us_event_slug(ws))
+    if not b or now - st["us_ws_alive"] > 3:
+        return None
+    return {"bid": b.get("bid"), "ask": b.get("ask"), "ts": b["ts"], "UP": b.get("asks") or [],
+            "DOWN": [(round(1 - p, 4), q) for p, q in b.get("bids") or []]}
+
+
+def _web_main(frame: str, ws: int, now: float) -> Tuple[Any, Any]:
+    if frame == "5m":
+        q = st["last_quote"] or {}
+        ok = now - st["pm_last_msg"] <= 3 and str(q.get("source", "")).startswith("polymarket-ws") and st["window_start"] == ws
+        return (q.get("up_bid"), q.get("up_ask")) if ok else (None, None)
+    return WEB["main"].get(WEB["tok"].get((frame, ws)), (None, None)) if now - WEB["main_alive"] <= 3 else (None, None)
+
+
+def _web_result(venue: str, slug: str) -> Optional[bool]:
+    if venue == "us":
+        m = to_plain(market_client().markets.retrieve_by_slug(slug))
+        return us_long_won({"market": m.get("market", m)})
+    r = requests.get(KAL_API + slug, timeout=8)
+    r.raise_for_status()
+    return {"yes": True, "no": False}.get(str((r.json().get("market") or {}).get("result", "")).lower())
+
+
+async def web_task() -> None:
+    await asyncio.sleep(70)
+    led = WEB["led"] = web.Ledger(DATA_DIR / "web.json")
+    gaps, arbs = {k: web.Gap(f) for k, (_v, f) in web.GAP_RULES.items()}, {k: web.Arb() for k in web.ARB_RULES}
+    said, checked = time.time() - 3300, 0.0
+    late = {f: int(time.time() // n * n) for f, n in web.FRAMES.items()}  # joined mid-round: start with the next one
+    while True:
+        await asyncio.sleep(0.25)
+        try:
+            now = time.time()
+            for frame, secs in web.FRAMES.items():
+                ws = int(now // secs * secs)
+                if ws == late[frame]:
+                    continue
+                us, k = _web_us(frame, ws, now), WEB["kal"].get(frame)
+                k = k if k and k["ws"] == ws and now - k["ts"] <= 3 else None
+                mb, ma = _web_main(frame, ws, now)
+                for name, (venue, f) in web.GAP_RULES.items():
+                    if f != frame:
+                        continue
+                    bk = us if venue == "us" else k
+                    rule = gaps[name]
+                    if rule.due and venue == "kal" and rule.ws == ws and (not k or k["ts"] < rule.due["at"]):
+                        continue  # fill only on a Kalshi book fetched after the order would have arrived
+                    d = rule.step(ws, now, *((bk["bid"], bk["ask"]) if bk else (None, None)), mb, ma)
+                    if not d or led.has(name, ws + secs):
+                        continue
+                    n = web.STAKE / max(0.05, d["seen"])
+                    px = edges.walk(bk[d["side"]], n) if bk else None
+                    if px is None or not edges.PX_LO <= px <= edges.PX_HI or px > d["limit"]:
+                        print(f"WEB {name}: missed {d['side']}, wanted {d['seen']:.2f}, got {px}", flush=True)
+                        continue
+                    slug = _web_slug(frame, ws) if venue == "us" else k["tick"]
+                    led.add(name, ws + secs, [[venue, slug, d["side"], round(px, 4)]], n, gap=d["gap"], t=int(now - ws))
+                    print(f"WEB {name}: paper buy {d['side']} at {px:.3f} (gap {d['gap'] * 100:.1f} pts) {slug}", flush=True)
+                for name, f in web.ARB_RULES.items():
+                    if f != frame or not us or not k or not 5 <= now - ws <= secs - 10:
+                        continue
+                    lows = [us["UP"][0][0] + k["DOWN"][0][0]] if us["UP"] and k["DOWN"] else []
+                    lows += [k["UP"][0][0] + us["DOWN"][0][0]] if k["UP"] and us["DOWN"] else []
+                    if lows:
+                        WEB["low"][frame] = min(WEB["low"].get(frame, 9.0), min(lows))
+                    d = arbs[name].step(ws, now, us, k)
+                    if not d or led.has(name, ws + secs):
+                        continue
+                    bk = {"us": us, "kal": k}
+                    n = web.STAKE * 2
+                    a, b = edges.walk(bk[d["up_at"]]["UP"], n), edges.walk(bk[d["dn_at"]]["DOWN"], n)
+                    if a is None or b is None:
+                        print(f"WEB {name}: missed, book too thin", flush=True)
+                        continue
+                    ids = {"us": _web_slug(frame, ws), "kal": k["tick"]}
+                    r = led.add(name, ws + secs, [[d["up_at"], ids[d["up_at"]], "UP", round(a, 4)],
+                                                  [d["dn_at"], ids[d["dn_at"]], "DOWN", round(b, 4)]], n, seen=d["seen"],
+                                t=int(now - ws))
+                    print(f"WEB {name}: paper pair Up {d['up_at']} {a:.3f} + Down {d['dn_at']} {b:.3f}, all-in "
+                          f"{r['cost'] / n:.3f} (seen {d['seen']:.3f})", flush=True)
+            if now - checked > 45:
+                checked = now
+                for venue, slug in led.due(now)[:6]:
+                    up = await asyncio.to_thread(_web_result, venue, slug)
+                    if up is not None:
+                        for r in led.result(venue, slug, up):
+                            print(f"WEB {r['rule']}: ${r['pnl']:+.2f} {slug}", flush=True)
+            if now - said > 3600:
+                said = now
+                print("WEB report " + json.dumps({"rules": web.report(led.rows), "cheapest_pair_before_fees": WEB["low"],
+                                                  "err": WEB["err"]}), flush=True)
+                WEB["low"], WEB["err"] = {}, ""
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            WEB["err"] = describe_exc(e)[:200]
+            await asyncio.sleep(5)
+
+
+
 HIRES_FILE = DATA_DIR / "hires.jsonl"  # the speed test's data: 10 samples a second (see usfast.py)
 HIRES_MAX = int(os.environ.get("HIRES_MAX_MB", "40")) * 1024 * 1024  # rotated to hires.jsonl.1 past this size
 
@@ -4713,7 +4992,7 @@ async def lifespan(_app: FastAPI):
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
               lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task, us_lab_task, us_check_task,
               us_result_task, us_target_task, hires_task, fast_task, fav_task, fav_ws_task,
-              edges_gap_task, edges_snap_task)]
+              edges_gap_task, edges_snap_task, web_us_task, web_main_task, web_kal_task, web_task)]
     try:
         yield
     finally:
@@ -5523,7 +5802,8 @@ async def edges_view(x_admin_token: str = Header(default="")):
     """Owner only: the forward paper test of the Dec 29 research rules (edges.py)."""
     require_auth(x_admin_token)
     rows = EDGES["led"].rows if EDGES["led"] else []
-    return {"report": edges.report(rows), "recent": rows[-50:], "error": EDGES["err"]}
+    return {"report": edges.report(rows), "recent": rows[-50:], "error": EDGES["err"],
+            "web": web.report(WEB["led"].rows) if WEB["led"] else {}, "web_error": WEB["err"]}
 
 
 @app.post("/favs/settings")

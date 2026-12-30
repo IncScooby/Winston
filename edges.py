@@ -54,7 +54,7 @@ class GapRule:
     """One gap rule on one round at a time: the gap must hold HOLD_SEC, the fill comes DELAY_SEC later."""
 
     def __init__(self, need: float):
-        self.need, self.ws = need, None
+        self.need, self.ws, self.t_to = need, None, T_TO
         self.reset(None)
 
     def reset(self, ws) -> None:
@@ -73,7 +73,7 @@ class GapRule:
             d, self.due, self.done = self.due, None, True
             return d
         side, g = gap(ub, ua, mb, ma)
-        if side is None or g < self.need - 1e-9 or not T_FROM <= t <= T_TO:
+        if side is None or g < self.need - 1e-9 or not T_FROM <= t <= self.t_to:
             self.side = self.since = None
             return None
         if side != self.side:
