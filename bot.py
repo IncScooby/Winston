@@ -3101,7 +3101,7 @@ async def clob_task() -> None:
 
 
 # ================================================================== LAB ==
-LAB_EVERY = max(1.0, float(os.environ.get("LAB_EVERY_HOURS", "12"))) * 3600
+LAB_EVERY = max(1.0, float(os.environ.get("LAB_EVERY_HOURS", "24"))) * 3600
 LAB_FILE = DATA_DIR / "lab_report.json"
 SHARED_FILE = DATA_DIR / "shared_presets.json"
 COMMUNITY_FILE = DATA_DIR / "community_report.json"
@@ -3876,7 +3876,7 @@ async def us_ws_task() -> None:
         return
     delay = 5
     while True:
-        mws, closed, tries, shown = None, asyncio.Event(), {}, set()
+        mws, closed, tries, shown, md_ws = None, asyncio.Event(), {}, set(), {}
 
         def touch(*_a: Any) -> None:
             st["us_ws_alive"] = time.time()
@@ -3949,11 +3949,18 @@ async def us_ws_task() -> None:
                         except Exception as e:  # noqa: BLE001
                             print(f"USWS subscribe {slug} failed: {str(e)[:160]}", flush=True)
                         tries[slug] = (n + 1, now)
+                        md_ws[slug] = w
                 keep = {"cpc-" + us_event_slug(w) for w in (ws - WINDOW, ws, ws + WINDOW)}
                 for k in [k for k in st["us_book"] if k not in keep]:
                     st["us_book"].pop(k, None)
                 for k in [k for k in tries if k not in keep]:
-                    tries.pop(k, None)
+                    n, _ = tries.pop(k)
+                    w0 = md_ws.pop(k, None)
+                    for i in range(n if w0 else 0):  # finished rounds count against the connection's limit
+                        try:
+                            await mws.unsubscribe(f"md-{w0}-{i}")
+                        except Exception as e:  # noqa: BLE001
+                            print(f"USWS unsubscribe {k} failed: {str(e)[:160]}", flush=True)
                 if now - st["us_ws_alive"] > 60:
                     print("USWS quiet for 60s, reconnecting", flush=True)
                     break
@@ -4264,10 +4271,37 @@ def _edge_candles(before: int) -> List[Tuple[float, float, float, float]]:
     return [(x[3], x[2], x[1], x[4]) for x in rows]
 
 
+async def _edge_book(slug: str, wait: float = 20.0) -> Dict[str, Any]:
+    """A round's full book from the live stream, on its own short connection. The REST lookup answers "not found" for
+    the first minute or two of a round (seen Dec 30), the stream has it from the first second."""
+    got: "asyncio.Future[Dict[str, Any]]" = asyncio.get_running_loop().create_future()
+
+    def on_md(d: Any) -> None:
+        d = to_plain(d)
+        md = d.get("marketData") if isinstance(d, dict) else None
+        if md and md.get("marketSlug") == slug and md.get("bids") and md.get("offers") and not got.done():
+            got.set_result(d)
+
+    mws = market_client().ws.markets()
+    mws.on("market_data", on_md)
+    mws.on("error", lambda e: None)  # "already subscribed" on a retry is expected
+    await mws.connect()
+    try:
+        for i in range(max(1, int(wait / 4))):
+            await mws.subscribe(f"edge-{i}", "SUBSCRIPTION_TYPE_MARKET_DATA", [slug])
+            try:
+                return await asyncio.wait_for(asyncio.shield(got), 4)
+            except asyncio.TimeoutError:
+                continue
+        raise RuntimeError(f"no stream book for {slug} in {wait:.0f}s")
+    finally:
+        await mws.close()
+
+
 async def edges_snap_task() -> None:
     await asyncio.sleep(70)
     EDGES["led"] = EDGES["led"] or edges.Ledger(DATA_DIR / "edges.json")
-    led, said = EDGES["led"], 0.0
+    led, said, probed = EDGES["led"], 0.0, False
     while True:
         try:
             now = time.time()
@@ -4296,11 +4330,16 @@ async def edges_snap_task() -> None:
             if not side:
                 if not c:
                     print("EDGES snap: no finished candle in time, round skipped", flush=True)
+                if not probed:  # once per start: prove the stream lookup works without waiting for a signal
+                    probed = True
+                    b = await _edge_book(("cpc-" + us_event_slug(ws)).replace("-5m-", "-15m-"))
+                    print(f"EDGES check: 15-minute book read {time.time() - ws:.0f}s into the round, Up costs "
+                          f"{edges.side_levels(b, 'UP')[0][0]:.2f}, Down costs {edges.side_levels(b, 'DOWN')[0][0]:.2f}", flush=True)
                 continue
             d0 = datetime.fromtimestamp(ws, timezone.utc)
             rule = "snap_wkend" if d0.weekday() >= 5 else "snap_wkday"
             slug = "cpc-btc-updown-15m-" + d0.strftime("%Y-%m-%d-%H%M") + "z"
-            book = to_plain(await asyncio.to_thread(market_client().markets.book, slug))
+            book = await _edge_book(slug)
             lv = edges.side_levels(book, side)
             px = edges.walk(lv, edges.STAKE / lv[0][0]) if lv else None
             late = time.time() - ws
@@ -4323,10 +4362,15 @@ HIRES_FILE = DATA_DIR / "hires.jsonl"  # the speed test's data: 10 samples a sec
 HIRES_MAX = int(os.environ.get("HIRES_MAX_MB", "40")) * 1024 * 1024  # rotated to hires.jsonl.1 past this size
 
 
+SPEED_TEST = os.environ.get("SPEED_TEST", "0") == "1"  # answered in December; off to save CPU and memory
+
+
 async def hires_task() -> None:
     """Speed test: every 100 ms, when anything changed, Coinbase's BTC price, Polymarket US's best bid/ask for this
     round and the main feed's Up bid/ask. The US lab (usfast.py) measures from it who moves first when BTC jumps,
     by how much, and whether a fast order could beat the fee."""
+    if not SPEED_TEST:
+        return
     last, buf, flushed = None, [], time.time()
     while True:
         await asyncio.sleep(0.1)
@@ -4353,6 +4397,8 @@ async def hires_task() -> None:
 
 async def fast_task() -> None:
     """The speed test once an hour (first after 40 minutes of 10-per-second data); its USFAST lines go to the log."""
+    if not SPEED_TEST:
+        return
     await asyncio.sleep(float(os.environ.get("FAST_START_DELAY_SEC", "2400")))
     while True:
         if POLY_SDK and os.environ.get("POLYMARKET_KEY_ID") and HIRES_FILE.exists() and not LAB_PROC_LOCK.locked():
@@ -4612,13 +4658,16 @@ async def run_us_lab() -> None:
         USLAB["running"] = False
 
 
+USLAB_EVERY = max(1.0, float(os.environ.get("USLAB_EVERY_HOURS", "24"))) * 3600
+
+
 async def us_lab_task() -> None:
-    """The US lab every 3 hours (its data grows every round), first a minute after boot (before the main lab)."""
+    """The US lab once a day (its data grows every round), first a minute after boot (before the main lab)."""
     await asyncio.sleep(float(os.environ.get("USLAB_START_DELAY_SEC", "60")))
     while True:
         if POLY_SDK and os.environ.get("POLYMARKET_KEY_ID"):
             await run_us_lab()  # waits its turn if another lab is running
-        await asyncio.sleep(3 * 3600)
+        await asyncio.sleep(USLAB_EVERY)
 
 
 async def engine() -> None:
