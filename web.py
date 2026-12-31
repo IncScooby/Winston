@@ -31,8 +31,9 @@ ARB_MAX = 0.99
 STAKE = 5.0
 KAL_SERIES = {"5m": "KXBTC5M", "15m": "KXBTC15M"}
 GAP_RULES = {"us15": ("us", "15m"), "us1h": ("us", "1h"), "kal5": ("kal", "5m"), "kal15": ("kal", "15m")}
-ARB_RULES = {"arb5s": "5m", "arb15s": "15m"}
-RETIRED = ("arb5", "arb15")  # Dec 30: compared a live US price with a Kalshi book up to 3 s old, so its cheap pairs weren't real
+ARB_RULES: Dict[str, str] = {}
+# Dec 31: arb5s and arb15s stopped. 201 pairs, -$71.52, -4.0c and -2.3c a pair (t -14 and -5): the cheap side is gone before
+# the second order lands. arb5 / arb15, the first try, compared a live US price with a Kalshi book up to 3 s old, so its cheap pairs weren't real
 ET = ZoneInfo("America/New_York")
 
 

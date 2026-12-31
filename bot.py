@@ -2514,9 +2514,9 @@ async def hold_consider(elapsed: float, ws: int) -> None:
         if now < pend["at"]:
             return
         r = us_depth_px(pend["side"], "buy", stake / pend["ask"], ws)
-        if r is None or r[0] > pend["ask"] + edges.SLIP:
+        if r is None or r[0] > pend["ask"] + edges.SLIP or not edges.PX_LO <= r[0] <= edges.PX_HI:
             R["done"] = True
-            think(f"hold:miss{ws}", f"Paper (brain): the price jumped before the {pend['side']} order could land. Skipping this round.", "wait")
+            think(f"hold:miss{ws}", f"Paper (brain): {pend['side']} jumped in price or costs under 5¢ or over 95¢. Skipping this round.", "wait")
             return
         brain = {"ok": True, "side": pend["side"], "px": r[0], "p": pend["p"], "edge": pend["edge"], "t": t,
                  "why": f"brain says {pend['p'] * 100:.0f}% vs {pend['side']} at {r[0]:.2f}: {pend['edge'] * 100:+.1f} pts after the fee"}
@@ -4301,8 +4301,6 @@ EDGE_BOARD = [
     ("us1h", "Gap, 1 hour", "3+ point gap on Polymarket US's 1-hour rounds."),
     ("kal5", "Kalshi gap, 5 minutes", "Main Polymarket is 3+ points ahead of Kalshi."),
     ("kal15", "Kalshi gap, 15 minutes", "The same on Kalshi's 15-minute rounds."),
-    ("arb5s", "Both sides, 5 minutes", "Up on one exchange and Down on the other for 99¢ or less after fees."),
-    ("arb15s", "Both sides, 15 minutes", "The same on 15-minute rounds."),
     ("snap_wkend", "Weekend snap-back", "After a breakout or 5 candles the same way, bets on a reversal. 15 minutes, weekends."),
     ("snap_wkday", "Weekday snap-back", "The same on weekdays, for comparison."),
 ]

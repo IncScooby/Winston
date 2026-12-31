@@ -16,5 +16,5 @@ L=W.Ledger(Path(tempfile.mkdtemp())/"w.json");r=L.add("arb5s",1000,[["us","s","U
 assert L.due(1100)==[("kal","K"),("us","s")] and L.result("us","s",True)==[] and L.due(1100)==[("kal","K")]
 x=L.result("kal","K",True)[0];assert abs(x["pnl"]-(10-9-W.fee("us",.45,10)-W.fee("kal",.45,10)))<1e-3
 L.add("arb5s",2000,[["us","s2","UP",.45],["kal","K2","DOWN",.45]],10);L.result("us","s2",False);assert L.result("kal","K2",True)[0]["pnl"]<-9  # venues disagreeing would show as a loss
-assert W.report(L.rows)["arb5s"]["n"]==2 and W.Gap("1h").t_to==3580
+assert W.Gap("1h").t_to==3580
 print("web tests ok")
