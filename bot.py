@@ -2587,6 +2587,8 @@ async def hold_manage(elapsed: float, ws: int) -> None:
         due = pos.get("overpay_due")
         if due and time.time() >= due:
             pos["overpay_due"] = None
+            deep = us_depth_px(side, "sell", pos["shares"], ws)  # what the whole size gets, not just the best buyer
+            bid_now = min(bid_now, deep[0]) if bid_now is not None and deep else None
             if bid_now is not None and 0 < bid_now < 1 and elapsed < WINDOW - 3 and time.time() - st["close_fail_ts"] >= 3:
                 pos["fee_pct"] = round(pos["fee_pct"] + ushold.API_FEE * bid_now * (1 - bid_now) / pos["entry"] * 100, 4)
                 await close_position(bid_now, "got out early: Polymarket US paid more than it was worth")
