@@ -58,6 +58,7 @@ import accounts as acc_mod
 import autopsy as A
 import uslab
 import edges
+import snapk
 import speed
 import ushold
 import web
@@ -4323,6 +4324,8 @@ async def us_result_task() -> None:
 # Forward paper test of the Dec 29 research (edges.py): PAPER ONLY, its own ledger, no link to any account's trades.
 EDGES: Dict[str, Any] = {"led": None, "err": ""}
 EDGE_BOARD = [
+    ("ksnap_wkend", "Weekend snap-back, 5 coins", "Kalshi 15-minute rounds on BTC, ETH, SOL, XRP and DOGE. After a breakout or 5 candles the same way, bets on a reversal one minute in, at 57c or less."),
+    ("ksnap_wkday", "Weekday snap-back, 5 coins", "The same on weekdays, for comparison. It should come out around zero or lose."),
     ("brain", "Winston's brain", "Weighs both sites' prices, buys when it sees a 7+ point edge after fees, gets out early when overpaid."),
     ("brainfast", "Brain, faster orders", "The same, if orders landed in 0.3 seconds instead of 1."),
     ("gap6", "Big gap, 5 minutes", "Main Polymarket is 6+ points ahead of Polymarket US for 3 seconds."),
@@ -4816,6 +4819,90 @@ async def _speed_follow(frame: str, ws: int, d: Dict[str, Any], slug: str, trig:
           flush=True)
 
 
+# ============================================== WEEKEND SNAP-BACK, KALSHI ==
+SNAPK: Dict[str, Any] = {"led": None, "err": "", "seen": Counter()}
+
+
+def _snapk_candles(coin: str, ws: int) -> Dict[int, Tuple[float, float, float, float]]:
+    """Coinbase 1-minute candles for the 21 quarter hours before ws (300 at most per call)."""
+    out: Dict[int, Tuple[float, float, float, float]] = {}
+    for a, b in ((ws - 18900, ws - 9000), (ws - 9000, ws)):
+        x = requests.get(f"https://api.exchange.coinbase.com/products/{coin}-USD/candles", timeout=8, params={
+            "granularity": 60, "start": datetime.fromtimestamp(a, timezone.utc).isoformat(),
+            "end": datetime.fromtimestamp(b - 60, timezone.utc).isoformat()})
+        x.raise_for_status()
+        out.update({int(t): (float(o), float(h), float(lo), float(c)) for t, lo, h, o, c, *_ in x.json() if int(t) < ws})
+        time.sleep(0.15)
+    return out
+
+
+async def _snapk_bet(led: Any, coin: str, ws: int, side: str) -> None:
+    tick, rule = snapk.ticker(coin, ws), snapk.rule_for(ws)
+    if any(x["legs"][0][1] == tick for x in led.rows[-80:]):
+        return
+    for _ in range(3):
+        try:
+            x = await asyncio.to_thread(lambda: requests.get(KAL_API + tick + "/orderbook", params={"depth": 20}, timeout=5))
+            x.raise_for_status()
+            px, n, why = snapk.order(web.kal_book(x.json()), side)
+            break
+        except Exception as e:  # noqa: BLE001
+            px, n, why = None, 0, describe_exc(e)[:80]
+            await asyncio.sleep(1.5)
+    if px is None:
+        SNAPK["seen"]["skipped"] += 1
+        print(f"SNAPK {rule}: {coin} {side} skipped, {why} {tick}", flush=True)
+        return
+    SNAPK["seen"]["bought"] += 1
+    led.add(rule, ws + 900, [["kal", tick, side, px]], n, t=int(time.time() - ws))
+    print(f"SNAPK {rule}: paper buy {coin} {side} {n} at {px:.3f}, {int(time.time() - ws)}s in {tick}", flush=True)
+
+
+async def snapk_task() -> None:
+    """PAPER ONLY. Reads the signal as a round starts, buys one minute in, settles on Kalshi's own result."""
+    await asyncio.sleep(25)
+    led = SNAPK["led"] = snapk.load(DATA_DIR / "snapk.json")
+    done, sigs, got, said, checked = 0, {}, 0, time.time() - 3400, 0.0
+    while True:
+        await asyncio.sleep(1)
+        try:
+            now = time.time()
+            ws = int(now // 900 * 900)
+            into = now - ws
+            if got != ws and 8 <= into <= 50:  # Coinbase needs a few seconds to close the last candle
+                new = {}
+                for c in snapk.COINS:
+                    for k in range(3):
+                        s = snapk.signal(await asyncio.to_thread(_snapk_candles, c, ws), ws, 300 if k == 2 else 60)
+                        if s is not None:
+                            break
+                        await asyncio.sleep(3)
+                    new[c] = s
+                got, sigs = ws, new
+                SNAPK["seen"]["rounds"] += 1
+                SNAPK["seen"]["no candles"] += sum(s is None for s in new.values())
+            if done != ws and got == ws and 60 <= into <= 90:
+                done = ws
+                await asyncio.gather(*(_snapk_bet(led, c, ws, "UP" if s > 0 else "DOWN") for c, s in sigs.items() if s))
+            if now - checked > 40:
+                checked = now
+                for venue, slug in led.due(now)[:8]:
+                    up = await asyncio.to_thread(_web_result, venue, slug)
+                    if up is not None:
+                        for x in led.result(venue, slug, up):
+                            print(f"SNAPK {x['rule']}: {'WON' if x['pnl'] > 0 else 'lost'} ${x['pnl']:+.2f} {slug}", flush=True)
+            if now - said > 3600:
+                said = now
+                print("SNAPK report " + json.dumps({"rules": snapk.report(led.rows), "seen": dict(SNAPK["seen"]),
+                                                    "err": SNAPK["err"]}), flush=True)
+                SNAPK["err"] = ""
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            SNAPK["err"] = describe_exc(e)[:200]
+            await asyncio.sleep(3)
+
+
 async def speed_task() -> None:
     """Checks the brain the moment any price changes, on every Polymarket US timeframe. One signal a round each."""
     await asyncio.sleep(75)
@@ -5279,7 +5366,7 @@ async def lifespan(_app: FastAPI):
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
               lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task, us_lab_task, us_check_task,
               us_result_task, us_target_task, hires_task, fast_task, fav_task, fav_ws_task,
-              edges_gap_task, edges_snap_task, web_us_task, web_main_task, web_kal_task, web_task, speed_task,
+              edges_gap_task, edges_snap_task, web_us_task, web_main_task, web_kal_task, web_task, snapk_task, speed_task,
               speed_report_task)]
     try:
         yield
@@ -5504,7 +5591,7 @@ async def export_data(x_admin_token: str = Header(default="")):
     """One zip with the recorded ticks, trade events and saved state, for backtesting and review."""
     require_auth(x_admin_token)
     files = [TICK_FILE, TICK_FILE.with_suffix(".jsonl.1"), EVENT_FILE, STATE_FILE,
-             *(DATA_DIR / n for n in ("edges.json", "web.json", "speed.json")),  # the live rule tests
+             *(DATA_DIR / n for n in ("edges.json", "web.json", "speed.json", "snapk.json")),  # the live rule tests
              *sorted(DATA_DIR.glob("webticks-*.jsonl*")), *sorted(DATA_DIR.glob("oldticks-*.jsonl.gz"))]
 
     def build() -> bytes:
@@ -6098,7 +6185,7 @@ async def edges_view(x_admin_token: str = Header(default="")):
     """Owner only: the forward paper test of the Dec 29 research rules (edges.py)."""
     require_auth(x_admin_token)
     rows, wrows = EDGES["led"].rows if EDGES["led"] else [], WEB["led"].rows if WEB["led"] else []
-    e, w = edges.report(rows), web.report(wrows)
+    e, w = edges.report(rows), {**web.report(wrows), **snapk.report(SNAPK["led"].rows if SNAPK["led"] else [])}
     return {"report": e, "recent": rows[-50:], "error": EDGES["err"], "web": w, "web_error": WEB["err"],
             "speed": speed.curve(speed.here(SPEED["led"].rows)) if SPEED["led"] else {},
             "reach": speed.reach(SPEED["led"].rows) if SPEED["led"] else {}, "need": edges.NEED,
