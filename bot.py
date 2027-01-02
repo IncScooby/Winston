@@ -58,6 +58,7 @@ import accounts as acc_mod
 import autopsy as A
 import uslab
 import edges
+import speed
 import ushold
 import web
 import favs
@@ -2790,8 +2791,15 @@ def _f(v: Any) -> Optional[float]:
         return None
 
 
+SPEED: Dict[str, Any] = {"evt": asyncio.Event(), "lag": speed.Lag(), "led": None, "err": "", "shown": False}
+
+
 def pm_handle(m: Dict[str, Any]) -> None:
     et = m.get("event_type")
+    if m.get("timestamp") and et == "price_change":
+        x = speed.stamp_ms(m["timestamp"])
+        if x:
+            SPEED["lag"].add("main feed delay ms", speed.now_ms() - x)
     if et == "book" and m.get("asset_id"):
         bids = [float(x["price"]) for x in m.get("bids", []) if float(x.get("size", 0)) > 0]
         asks = [float(x["price"]) for x in m.get("asks", []) if float(x.get("size", 0)) > 0]
@@ -2805,6 +2813,7 @@ def pm_handle(m: Dict[str, Any]) -> None:
     else:
         return
     st["evt"].set()
+    SPEED["evt"].set()
 
 
 def pm_tokens() -> set:
@@ -3937,6 +3946,17 @@ def _activity_line(a: Dict[str, Any]) -> str:
     return f"{a.get('type')} " + _jline({k: v for k, v in a.items() if k != "type"}, 700)
 
 
+def _us_feed_delay(md: Dict[str, Any]) -> None:
+    """How old a Polymarket US update already is when it gets here, if the exchange stamps it."""
+    t = next((md[k] for k in ("transactTime", "timestamp", "ts", "updateTime", "eventTime") if md.get(k)), None)
+    x = speed.stamp_ms(t) if t is not None else None
+    if x:
+        SPEED["lag"].add("US feed delay ms", speed.now_ms() - x)
+    elif not SPEED["shown"]:
+        SPEED["shown"] = True
+        print("SPEED US update has no known time field, keys: " + ", ".join(sorted(md)), flush=True)
+
+
 async def us_ws_task() -> None:
     """Polymarket US's market-data WebSocket: subscribe to this round's and the next round's order book, so US prices
     arrive the moment they change, from the first second of a round (REST lookups only work ~1 minute in).
@@ -3982,6 +4002,8 @@ async def us_ws_task() -> None:
                     "bid": bid, "ask": ask, "ts": time.time(),
                     "bids": _book_levels(md.get("bids"), True) if has_b else prev.get("bids", []),
                     "asks": _book_levels(md.get("offers", md.get("asks")), False) if has_a else prev.get("asks", [])}
+                _us_feed_delay(md)
+                SPEED["evt"].set()
                 if slug not in shown:
                     shown.add(slug)
                     m = re.search(r"(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})z$", slug)
@@ -4504,6 +4526,7 @@ async def web_us_task() -> None:
                 WEB["us"][md["marketSlug"]] = {
                     "bids": bids, "asks": asks, "ts": time.time(), "bid": bids[0][0] if bids else None,
                     "ask": asks[0][0] if asks else None, "UP": asks, "DOWN": [(round(1 - p_, 4), q) for p_, q in bids]}
+                SPEED["evt"].set()
 
         def alive(*_a: Any) -> None:
             WEB["us_alive"] = time.time()
@@ -4604,6 +4627,7 @@ async def web_main_task() -> None:
                         elif m.get("event_type") == "price_change":
                             for c in m.get("price_changes", []):
                                 WEB["main"][c.get("asset_id")] = (_f(c.get("best_bid")), _f(c.get("best_ask")))
+                    SPEED["evt"].set()
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
@@ -4760,6 +4784,130 @@ async def web_task() -> None:
         except Exception as e:  # noqa: BLE001
             WEB["err"] = describe_exc(e)[:200]
             await asyncio.sleep(5)
+
+
+
+# ================================================================ SPEED ==
+def _speed_cost(frame: str, ws: int, side: str, px: float) -> Optional[float]:
+    """What $5 of a side costs on Polymarket US right now, through the real book."""
+    bk = _web_us(frame, ws, time.time())
+    return edges.walk(bk[side], edges.STAKE / max(0.05, px)) if bk and bk.get(side) else None
+
+
+async def _speed_follow(frame: str, ws: int, d: Dict[str, Any], slug: str) -> None:
+    t0, path = time.time(), []
+    for lag in speed.LAGS:
+        await asyncio.sleep(max(0.0, t0 + lag - time.time()))
+        p = _speed_cost(frame, ws, d["side"], d["ask"]) if time.time() < ws + speed.FRAMES[frame] - 1 else None
+        path.append(None if p is None else round(p, 4))
+    SPEED["led"].add(frame, slug, ws + speed.FRAMES[frame], d["side"], d["ask"], gap=round(d["edge"], 4), t=int(t0 - ws), path=path)
+    print(f"SPEED {frame}: {d['side']} seen at {d['ask']:.2f} (edge {d['edge'] * 100:.1f}), price after "
+          + " ".join(f"{x:g}s={'-' if p is None else format(p, '.2f')}" for x, p in zip(speed.LAGS, path)), flush=True)
+
+
+async def speed_task() -> None:
+    """Checks the brain the moment any price changes, on every Polymarket US timeframe. One signal a round each."""
+    await asyncio.sleep(75)
+    SPEED["led"] = speed.load(DATA_DIR / "speed.json")
+    used = {f: int(time.time() // n * n) for f, n in speed.FRAMES.items()}  # joined mid-round: start with the next one
+    follow: set = set()
+    while True:
+        try:
+            await SPEED["evt"].wait()
+            SPEED["evt"].clear()
+            now = time.time()
+            for f, n in speed.FRAMES.items():
+                ws = int(now // n * n)
+                if used[f] == ws:
+                    continue
+                bk = _web_us(f, ws, now)
+                if not bk:
+                    continue
+                if f == "5m":
+                    q = ws_quote(f"btc-updown-5m-{ws}", now, diag=False) or {}
+                    mb, ma = (q.get("up_bid"), q.get("up_ask")) if now - st["pm_last_msg"] <= 3 else (None, None)
+                else:
+                    mb, ma = _web_main(f, ws, now)
+                d = speed.signal(f, ws, now, bk["bid"], bk["ask"], mb, ma)
+                if d:
+                    used[f] = ws
+                    t = asyncio.create_task(_speed_follow(f, ws, d, _web_slug(f, ws)))
+                    follow.add(t)
+                    t.add_done_callback(follow.discard)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            SPEED["err"] = describe_exc(e)[:200]
+            await asyncio.sleep(5)
+
+
+async def speed_report_task() -> None:
+    """Settles the signals, times uncached read-only calls to the exchange, and writes the all-timeframes recording."""
+    await asyncio.sleep(90)
+    probed, said, settled, day, f_out = 0.0, time.time() - 3000, 0.0, "", None
+    while True:
+        try:
+            now = time.time()
+            # one line a second: every timeframe's bid/ask on all three sites, plus Bitcoin
+            row: Dict[str, Any] = {"t": int(now), "btc": st.get("btc")}
+            for f, n in web.FRAMES.items():
+                ws = int(now // n * n)
+                u, k = _web_us(f, ws, now) or {}, WEB["kal"].get(f) or {}
+                k = k if k.get("ws") == ws and now - k.get("ts", 0) < 4 else {}
+                row[f] = [u.get("bid"), u.get("ask"), *_web_main(f, ws, now), k.get("bid"), k.get("ask")]
+            d = datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%d")
+            if d != day:
+                if f_out:
+                    f_out.close()
+                day, f_out = d, (DATA_DIR / f"webticks-{d}.jsonl").open("a", buffering=1 << 16)
+                threading.Thread(target=_zip_webticks, args=(d,), daemon=True).start()
+            f_out.write(speed.dumps(row) + "\n")
+            if now - probed > 600:
+                probed = now
+
+                def probe() -> None:
+                    for name, call in (("balance call ms", lambda: market_client().account.balances()),
+                                       ("open orders call ms", lambda: market_client().orders.list())):
+                        for i in range(4):
+                            t = time.time()
+                            call()
+                            if i:  # the first one may open a connection
+                                SPEED["lag"].add(name, (time.time() - t) * 1000)
+                await asyncio.to_thread(probe)
+            led = SPEED["led"]
+            if led and now - settled > 60:
+                settled = now
+                for slug in led.due(now)[:6]:
+                    m = to_plain(await asyncio.to_thread(market_client().markets.retrieve_by_slug, slug))
+                    lw = us_long_won({"market": m.get("market", m)})
+                    if lw is not None:
+                        led.settle(slug, lw)
+            if led and now - said > 3600:
+                said = now
+                f_out.flush()
+                print("SPEED delays " + json.dumps(SPEED["lag"].flush()), flush=True)
+                print("SPEED curve " + json.dumps({"rows": speed.curve(led.rows), "err": SPEED["err"]}), flush=True)
+                SPEED["err"] = ""
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            SPEED["err"] = "report: " + describe_exc(e)[:180]
+            await asyncio.sleep(5)
+        await asyncio.sleep(max(0.05, 1 - (time.time() - now)))
+
+
+def _zip_webticks(today: str) -> None:
+    """Zip finished days of the all-timeframes recording and keep the last 10."""
+    try:
+        for p in DATA_DIR.glob("webticks-*.jsonl"):
+            if p.stem != f"webticks-{today}":
+                with p.open("rb") as f, gzip.open(p.with_suffix(".jsonl.gz"), "wb") as g:
+                    shutil.copyfileobj(f, g)
+                p.unlink()
+        for p in sorted(DATA_DIR.glob("webticks-*.jsonl.gz"))[:-10]:
+            p.unlink()
+    except Exception as e:  # noqa: BLE001
+        print(f"webticks not zipped: {type(e).__name__}", flush=True)
 
 
 
@@ -5118,7 +5266,8 @@ async def lifespan(_app: FastAPI):
              (feed_task, rest_task, pm_ws_task, terry_task, gamma_task, clob_task, account_task, engine,
               lab_task, us_scan_task, us_audit_task, us_live_task, us_ws_task, us_lab_task, us_check_task,
               us_result_task, us_target_task, hires_task, fast_task, fav_task, fav_ws_task,
-              edges_gap_task, edges_snap_task, web_us_task, web_main_task, web_kal_task, web_task)]
+              edges_gap_task, edges_snap_task, web_us_task, web_main_task, web_kal_task, web_task, speed_task,
+              speed_report_task)]
     try:
         yield
     finally:
@@ -5929,7 +6078,8 @@ async def edges_view(x_admin_token: str = Header(default="")):
     require_auth(x_admin_token)
     rows, wrows = EDGES["led"].rows if EDGES["led"] else [], WEB["led"].rows if WEB["led"] else []
     e, w = edges.report(rows), web.report(wrows)
-    return {"report": e, "recent": rows[-50:], "error": EDGES["err"], "web": w, "web_error": WEB["err"], "need": edges.NEED,
+    return {"report": e, "recent": rows[-50:], "error": EDGES["err"], "web": w, "web_error": WEB["err"],
+            "speed": speed.curve(SPEED["led"].rows) if SPEED["led"] else {}, "need": edges.NEED,
             "board": [{"rule": k, "name": n, "what": x, "verdict": edges.verdict(s), "n": s.get("n", 0),
                        "won": s["won"] if "won" in s else round(s.get("win_rate", 0) * s.get("n", 0) / 100),
                        "open": s.get("open", 0), "pnl": s.get("pnl", 0.0), "staked": s.get("staked", 0.0)}
