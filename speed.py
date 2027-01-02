@@ -14,6 +14,7 @@ import json
 import math
 import os
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -63,6 +64,37 @@ def curve(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
 def here(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Only the signals seen from this server location (rows before Jan 2 2027 have no tag: all San Francisco)."""
     return [r for r in rows if r.get("region", "sfo") == REGION]
+
+
+NEEDS = (40, 60, 80, 100, 125, 150, 200, 300)  # ms from the exchanges' own clocks; San Francisco needs about 125, Virginia about 50
+TAPE: Dict[str, deque] = {k: deque(maxlen=6000) for k in ("main", "us", "btc")}  # (exchange ms, bid, ask) of the live 5m round
+
+
+def race(side: str, px: float, trig: float, tape: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """How long a mispricing really lasted, on the exchanges' clocks so our own distance doesn't matter.
+    window = ms from the update that made it to the US price leaving (None: still there 2 s later);
+    btc = ms Bitcoin's own move (half of it) came before that update."""
+    tape = tape or TAPE
+    win = next((round(t - trig) for t, b, a in list(tape["us"]) if t >= trig and t <= trig + 2000
+                and ((a if side == "UP" else None if b is None else 1 - b) or 1) > px + edges.SLIP + 1e-9), None)
+    x = [(t, b) for t, b, _ in list(tape["btc"]) if trig - 2000 <= t <= trig]
+    lead = None
+    if len(x) > 1 and abs(x[-1][1] - x[0][1]) >= 2:
+        half, up = (x[-1][1] + x[0][1]) / 2, x[-1][1] > x[0][1]
+        lead = next((round(trig - t) for t, p in x if (p >= half if up else p <= half)), None)
+    return {"window": win, "btc": lead}
+
+
+def reach(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """What a server that needs N ms from an update to a landed order would have caught: $5 bets held to the end, 1c over the price seen."""
+    d = [r for r in rows if "won" in r and "window" in r]
+    out: Dict[str, Any] = {"signals": len(d), "stayed": sum(r["window"] is None for r in d),
+                           "btc_first": sorted(r["btc"] for r in d if r.get("btc") is not None)[::max(1, len(d) // 12)]}
+    for n in NEEDS:
+        g = [r for r in d if r["window"] is None or r["window"] > n]
+        v = [(float(r["won"]) - p - edges.fee(p)) / p for r in g for p in [r["px"] + 0.01]]
+        out[f"{n}ms"] = [len(v), round(sum(v) * edges.STAKE, 2)]
+    return out
 
 
 class Lag:

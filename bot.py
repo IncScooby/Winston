@@ -2748,6 +2748,8 @@ async def feed_task() -> None:
                         except Exception:  # noqa: BLE001
                             pass
                         on_price(float(m["price"]), "coinbase-ws", ex)
+                        if ex:
+                            speed.TAPE["btc"].append((ex * 1000, float(m["price"]), None))
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
@@ -2808,6 +2810,7 @@ def pm_handle(m: Dict[str, Any]) -> None:
         for c in m.get("price_changes", []):
             if c.get("asset_id"):
                 pm_update(c["asset_id"], _f(c.get("best_bid")), _f(c.get("best_ask")))
+        SPEED["main_ms"] = speed.stamp_ms(m.get("timestamp")) or SPEED.get("main_ms", 0)
     elif et == "best_bid_ask" and m.get("asset_id"):
         pm_update(m["asset_id"], _f(m.get("best_bid")), _f(m.get("best_ask")))
     else:
@@ -4003,6 +4006,11 @@ async def us_ws_task() -> None:
                     "bids": _book_levels(md.get("bids"), True) if has_b else prev.get("bids", []),
                     "asks": _book_levels(md.get("offers", md.get("asks")), False) if has_a else prev.get("asks", [])}
                 _us_feed_delay(md)
+                if slug == "cpc-" + us_event_slug(int(time.time() // 300 * 300)):
+                    x = speed.stamp_ms(md.get("transactTime"))
+                    if x:
+                        SPEED["us_ms"] = x
+                        speed.TAPE["us"].append((x, bid, ask))
                 SPEED["evt"].set()
                 if slug not in shown:
                     shown.add(slug)
@@ -4794,15 +4802,18 @@ def _speed_cost(frame: str, ws: int, side: str, px: float) -> Optional[float]:
     return edges.walk(bk[side], edges.STAKE / max(0.05, px)) if bk and bk.get(side) else None
 
 
-async def _speed_follow(frame: str, ws: int, d: Dict[str, Any], slug: str) -> None:
+async def _speed_follow(frame: str, ws: int, d: Dict[str, Any], slug: str, trig: float = 0.0, by: str = "") -> None:
     t0, path = time.time(), []
     for lag in speed.LAGS:
         await asyncio.sleep(max(0.0, t0 + lag - time.time()))
         p = _speed_cost(frame, ws, d["side"], d["ask"]) if time.time() < ws + speed.FRAMES[frame] - 1 else None
         path.append(None if p is None else round(p, 4))
-    SPEED["led"].add(frame, slug, ws + speed.FRAMES[frame], d["side"], d["ask"], gap=round(d["edge"], 4), t=int(t0 - ws), path=path, region=speed.REGION)
+    SPEED["led"].add(frame, slug, ws + speed.FRAMES[frame], d["side"], d["ask"], gap=round(d["edge"], 4), t=int(t0 - ws), path=path, region=speed.REGION,
+                     **({**speed.race(d["side"], d["ask"], trig), "by": by} if trig else {}))
     print(f"SPEED {frame}: {d['side']} seen at {d['ask']:.2f} (edge {d['edge'] * 100:.1f}), price after "
-          + " ".join(f"{x:g}s={'-' if p is None else format(p, '.2f')}" for x, p in zip(speed.LAGS, path)), flush=True)
+          + " ".join(f"{x:g}s={'-' if p is None else format(p, '.2f')}" for x, p in zip(speed.LAGS, path))
+          + (f" | window {SPEED['led'].rows[-1].get('window')} ms, started by {by}, Bitcoin moved {SPEED['led'].rows[-1].get('btc')} ms before" if trig else ""),
+          flush=True)
 
 
 async def speed_task() -> None:
@@ -4831,7 +4842,9 @@ async def speed_task() -> None:
                 d = speed.signal(f, ws, now, bk["bid"], bk["ask"], mb, ma)
                 if d:
                     used[f] = ws
-                    t = asyncio.create_task(_speed_follow(f, ws, d, _web_slug(f, ws)))
+                    mm, um = SPEED.get("main_ms", 0), SPEED.get("us_ms", 0)
+                    t = asyncio.create_task(_speed_follow(f, ws, d, _web_slug(f, ws), *(
+                        (max(mm, um), "main" if mm >= um else "us") if f == "5m" and mm and um else ())))
                     follow.add(t)
                     t.add_done_callback(follow.discard)
         except asyncio.CancelledError:
@@ -4886,7 +4899,7 @@ async def speed_report_task() -> None:
                 said = now
                 f_out.flush()
                 print("SPEED delays " + json.dumps(SPEED["lag"].flush()), flush=True)
-                print("SPEED curve " + json.dumps({"from": speed.REGION, "rows": speed.curve(speed.here(led.rows)), "err": SPEED["err"]}), flush=True)
+                print("SPEED curve " + json.dumps({"from": speed.REGION, "rows": speed.curve(speed.here(led.rows)), "reach": speed.reach(led.rows), "err": SPEED["err"]}), flush=True)
                 SPEED["err"] = ""
         except asyncio.CancelledError:
             raise
@@ -6087,7 +6100,8 @@ async def edges_view(x_admin_token: str = Header(default="")):
     rows, wrows = EDGES["led"].rows if EDGES["led"] else [], WEB["led"].rows if WEB["led"] else []
     e, w = edges.report(rows), web.report(wrows)
     return {"report": e, "recent": rows[-50:], "error": EDGES["err"], "web": w, "web_error": WEB["err"],
-            "speed": speed.curve(speed.here(SPEED["led"].rows)) if SPEED["led"] else {}, "need": edges.NEED,
+            "speed": speed.curve(speed.here(SPEED["led"].rows)) if SPEED["led"] else {},
+            "reach": speed.reach(SPEED["led"].rows) if SPEED["led"] else {}, "need": edges.NEED,
             "board": [{"rule": k, "name": n, "what": x, "verdict": edges.verdict(s), "n": s.get("n", 0),
                        "won": s["won"] if "won" in s else round(s.get("win_rate", 0) * s.get("n", 0) / 100),
                        "open": s.get("open", 0), "pnl": s.get("pnl", 0.0), "staked": s.get("staked", 0.0)}
