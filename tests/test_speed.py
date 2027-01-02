@@ -12,4 +12,5 @@ assert c["signals"]==2 and c["at"]["0s"]["n"]==2 and c["at"]["0.2s"]["n"]==1 and
 assert abs(c["at"]["0s"]["pnl"]-5*((1-.5-E.fee(.5))/.5+(-.4-E.fee(.4))/.4))<.01 and L.due(1e9)==[]
 assert S.stamp_ms("1798323900123")==1798323900123 and S.stamp_ms(1798323900)==1798323900000 and abs(S.stamp_ms("2026-12-12T18:05:20.744528128Z")-S.stamp_ms("2026-12-12T18:05:20Z")-744.528)<.01 and S.stamp_ms("x") is None
 g=S.Lag();[g.add("a",i) for i in range(100)];assert g.flush()["a"]=={"n":100,"half_under":50,"90pct_under":90} and g.flush()=={}
+S.REGION="iad";assert [r["slug"] for r in S.here([{"slug":"old"},{"slug":"new","region":"iad"}])]==["new"];S.REGION="sfo";assert len(S.here([{"slug":"old"},{"slug":"new","region":"iad"}]))==1
 print("speed tests ok")

@@ -4800,7 +4800,7 @@ async def _speed_follow(frame: str, ws: int, d: Dict[str, Any], slug: str) -> No
         await asyncio.sleep(max(0.0, t0 + lag - time.time()))
         p = _speed_cost(frame, ws, d["side"], d["ask"]) if time.time() < ws + speed.FRAMES[frame] - 1 else None
         path.append(None if p is None else round(p, 4))
-    SPEED["led"].add(frame, slug, ws + speed.FRAMES[frame], d["side"], d["ask"], gap=round(d["edge"], 4), t=int(t0 - ws), path=path)
+    SPEED["led"].add(frame, slug, ws + speed.FRAMES[frame], d["side"], d["ask"], gap=round(d["edge"], 4), t=int(t0 - ws), path=path, region=speed.REGION)
     print(f"SPEED {frame}: {d['side']} seen at {d['ask']:.2f} (edge {d['edge'] * 100:.1f}), price after "
           + " ".join(f"{x:g}s={'-' if p is None else format(p, '.2f')}" for x, p in zip(speed.LAGS, path)), flush=True)
 
@@ -4886,7 +4886,7 @@ async def speed_report_task() -> None:
                 said = now
                 f_out.flush()
                 print("SPEED delays " + json.dumps(SPEED["lag"].flush()), flush=True)
-                print("SPEED curve " + json.dumps({"rows": speed.curve(led.rows), "err": SPEED["err"]}), flush=True)
+                print("SPEED curve " + json.dumps({"from": speed.REGION, "rows": speed.curve(speed.here(led.rows)), "err": SPEED["err"]}), flush=True)
                 SPEED["err"] = ""
         except asyncio.CancelledError:
             raise
@@ -5490,12 +5490,20 @@ async def index():
 async def export_data(x_admin_token: str = Header(default="")):
     """One zip with the recorded ticks, trade events and saved state, for backtesting and review."""
     require_auth(x_admin_token)
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in (TICK_FILE, TICK_FILE.with_suffix(".jsonl.1"), EVENT_FILE, STATE_FILE):
-            if p.exists():
-                z.write(p, p.name)
-    return Response(buf.getvalue(), media_type="application/zip",
+    files = [TICK_FILE, TICK_FILE.with_suffix(".jsonl.1"), EVENT_FILE, STATE_FILE,
+             *(DATA_DIR / n for n in ("edges.json", "web.json", "speed.json")),  # the live rule tests
+             *sorted(DATA_DIR.glob("webticks-*.jsonl*")), *sorted(DATA_DIR.glob("oldticks-*.jsonl.gz"))]
+
+    def build() -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for p in files:
+                try:
+                    z.write(p, p.name, zipfile.ZIP_STORED if p.suffix == ".gz" else zipfile.ZIP_DEFLATED)
+                except FileNotFoundError:  # rotated or zipped while we were reading
+                    continue
+        return buf.getvalue()
+    return Response(await asyncio.to_thread(build), media_type="application/zip",  # off the main loop: bets keep running
                     headers={"Content-Disposition": "attachment; filename=winston-data.zip"})
 
 
@@ -6079,7 +6087,7 @@ async def edges_view(x_admin_token: str = Header(default="")):
     rows, wrows = EDGES["led"].rows if EDGES["led"] else [], WEB["led"].rows if WEB["led"] else []
     e, w = edges.report(rows), web.report(wrows)
     return {"report": e, "recent": rows[-50:], "error": EDGES["err"], "web": w, "web_error": WEB["err"],
-            "speed": speed.curve(SPEED["led"].rows) if SPEED["led"] else {}, "need": edges.NEED,
+            "speed": speed.curve(speed.here(SPEED["led"].rows)) if SPEED["led"] else {}, "need": edges.NEED,
             "board": [{"rule": k, "name": n, "what": x, "verdict": edges.verdict(s), "n": s.get("n", 0),
                        "won": s["won"] if "won" in s else round(s.get("win_rate", 0) * s.get("n", 0) / 100),
                        "open": s.get("open", 0), "pnl": s.get("pnl", 0.0), "staked": s.get("staked", 0.0)}

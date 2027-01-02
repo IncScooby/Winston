@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -19,6 +20,7 @@ from typing import Any, Dict, List, Optional
 import edges
 
 FRAMES = {"5m": 300, "15m": 900, "1h": 3600}
+REGION = os.environ.get("RAILWAY_REPLICA_REGION", "sfo")  # where this server runs; delays differ a lot by place
 LAGS = (0.0, 0.05, 0.1, 0.2, 0.3, 0.5, 1.0, 2.0)
 
 
@@ -56,6 +58,11 @@ def curve(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             out[f]["at"][f"{lag:g}s"] = {"n": n, "pnl": round(sum(v) * edges.STAKE, 2), "pct": round(m * 100, 1),
                                          "t": round(m / sd * math.sqrt(n), 2) if sd else 0.0}
     return out
+
+
+def here(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Only the signals seen from this server location (rows before Jan 2 2027 have no tag: all San Francisco)."""
+    return [r for r in rows if r.get("region", "sfo") == REGION]
 
 
 class Lag:
